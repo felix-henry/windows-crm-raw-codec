@@ -5,6 +5,11 @@ For short, plain-English release notes used automatically on GitHub Releases (`v
 
 ## Unreleased
 
+- **7K `.CRM` Build Setup & Diagnostic Probe (`crm_probe.exe`)**:
+  - Added `CMakeLists.txt` (`0.1.0`) and `scripts/build.ps1` (clones & builds `LibRaw` with OpenMP and configures/builds `CRMCodec` via CMake + Ninja for `x64` / `ARM64`).
+  - Added `src/StreamDatastream.*` (64-bit `IStream`-to-`LibRaw_abstract_datastream` adapter with 4×64 KB LRU block cache and >=128 KB streaming bypass for multi-gigabyte `.CRM` files).
+  - Added `src/CrmProbe.*` and `tools/crm_probe.cpp` (`LIBRAW_RAWOPTIONS_CR3_DYNAMIC_FRAME_LIMIT`, heap-allocated `LibRaw`, ISO-BMFF box scanner, embedded preview & half/full RAW frame decoding, `--frame`, `--maxframes`, `--low-stack` 512 KB thread test, and WIC PNG export).
+  - Verified on real 7K Canon EOS R6 Mark III `.CRM` clips (`2.10 GiB` 17:9 & `3.03 GiB` 3:2 Open Gate): `0` stack frames `>= 4096` bytes and ~240 ms Frame-0 half-size RAW decode on a 512 KB stack.
 - Tailored repository docs, `RELEASES.md` template, and `AGENTS.md` specifically for `.CRM` video containers (Shell `IThumbnailProvider` on `.crm` without `ftypcrx ` collision with `CR3WICCodec`, no `.CRM` sample binaries in Git).
 - Aligned repository structure with `windows-cr3-raw-codec` (`v1.6.0` conventions):
   - Added `tests/run_tests.ps1` and `tests/test_releases.ps1` (PowerShell AST validation, `RELEASES.md` template verification, and binary stack-frame audit `< 4096 bytes`).

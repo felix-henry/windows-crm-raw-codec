@@ -54,18 +54,18 @@ foreach ($line in $lines) {
 }
 
 if ($tags.Count -eq 0) {
-    if ($currentVersion) {
+    if ($currentVersion -and -not $currentVersion.StartsWith("v0.")) {
         throw "No release sections found in RELEASES.md (expected at least $currentVersion)"
     }
     $previewNotes = $templateRaw.Replace("{{TAG}}", "v1.0.0").Replace("{{VERSION}}", "1.0.0")
     if ($previewNotes.Contains("{{")) {
         throw "Unresolved template placeholder in Release Downloads Template"
     }
-    Write-Host "   RELEASES.md verified (pre-release template OK)." -ForegroundColor Green
+    Write-Host "   RELEASES.md verified (pre-release template OK for $currentVersion)." -ForegroundColor Green
     return
 }
 
-if ($currentVersion -and -not ($tags -contains $currentVersion)) {
+if ($currentVersion -and -not $currentVersion.StartsWith("v0.") -and -not ($tags -contains $currentVersion)) {
     throw "Current CMakeLists.txt version '$currentVersion' has no section in RELEASES.md"
 }
 

@@ -1,0 +1,99 @@
+#pragma once
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <objidl.h>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+struct IsoBoxInfo
+{
+    char type[5]{};
+    uint64_t offset = 0;
+    uint64_t size = 0;
+    bool is64BitSize = false;
+};
+
+struct CrmThumbEntry
+{
+    int format = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint64_t offset = 0;
+    uint32_t length = 0;
+};
+
+struct CrmProbeReport
+{
+    uint64_t fileSize = 0;
+    bool isFtypCrx = false;
+    bool hasMoov = false;
+    std::string majorBrand;
+    std::vector<std::string> compatibleBrands;
+    std::vector<IsoBoxInfo> topBoxes;
+
+    int librawOpenRc = -1;
+    int librawUnpackRc = -1;
+    int librawProcessRc = -1;
+
+    std::string make;
+    std::string model;
+    std::string lens;
+    std::string decoderName;
+    uint32_t rawCount = 0;
+    uint32_t selectedFrame = 0;
+    uint16_t rawWidth = 0;
+    uint16_t rawHeight = 0;
+    uint16_t width = 0;
+    uint16_t height = 0;
+    uint16_t outWidth = 0;
+    uint16_t outHeight = 0;
+    int colors = 0;
+    int flip = 0;
+    short canonQuality = -1;
+    int canonLog = -1;
+    float isoSpeed = 0.0f;
+    float shutter = 0.0f;
+    float aperture = 0.0f;
+    float focalLen = 0.0f;
+    float camMul[4]{};
+
+    std::vector<CrmThumbEntry> embeddedThumbs;
+
+    double openMs = 0.0;
+    double unpackMs = 0.0;
+    double processMs = 0.0;
+};
+
+struct CrmDecodeOptions
+{
+    uint32_t frameIndex = 0;
+    uint32_t maxFrames = 0;      // 0 = LibRaw default, >0 caps stsc/stsz parse (e.g. 1 for thumbnail)
+    bool halfSize = true;
+    bool decodeImage = false;
+    bool tryEmbeddedThumb = false;
+    int demosaicQuality = 2;     // 0=linear, 2=PPG, 3=AHD
+    int highlightMode = 2;
+};
+
+struct CrmImageBGR24
+{
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride = 0;
+    bool fromEmbeddedThumb = false;
+    std::vector<uint8_t> pixels;
+};
+
+/**
+ * Inspects top-level ISO-BMFF boxes from IStream without buffering file payloads,
+ * then opens and optionally decodes a frame via heap-allocated LibRaw.
+ */
+HRESULT ProbeAndDecodeCrmStream(
+    IStream* stream,
+    const CrmDecodeOptions& opts,
+    CrmProbeReport& outReport,
+    CrmImageBGR24* outImage);

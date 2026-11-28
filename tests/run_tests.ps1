@@ -1,8 +1,7 @@
 <#
 .SYNOPSIS
     Runs automated verification for CRM Codec: PowerShell syntax check, RELEASES.md validation,
-    binary stack-frame audit (< 4096 bytes / zero __chkstk), package checksums, and decoder smoke tests
-    once build outputs are present.
+    binary stack-frame audit (< 4096 bytes / zero __chkstk), package checksums, and probe/decoder smoke tests.
 .PARAMETER Arch
     Target architecture (auto, x64, arm64).
 .PARAMETER IncludeInstallTests
@@ -58,51 +57,78 @@ if ($cmakeTxt -match "project\s*\(\s*CRM\w*\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)
     $appVersion = $Matches[1]
 }
 
-Write-Host "=== [2/3] Stack-frame & binary version audit ===" -ForegroundColor Cyan
+Write-Host "=== [2/3] Stack-frame & binary audit ===" -ForegroundColor Cyan
+$probeExe = Join-Path $BuildBin "crm_probe.exe"
 $codecDll = Get-ChildItem -Path $BuildBin -Filter "CRM*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-if (-not $codecDll) {
+if (-not $codecDll -and -not (Test-Path $probeExe)) {
     throw "Build outputs missing under $BuildBin. Run scripts\build.ps1 first."
 }
-$dllVer = (Get-Item $codecDll).VersionInfo.FileVersion.Split(' ')[0]
-if (-not $dllVer.StartsWith("$appVersion.")) {
-    throw "$(Split-Path -Leaf $codecDll) FileVersion mismatch: expected $appVersion.*, got $dllVer"
-}
-Write-Host "   $(Split-Path -Leaf $codecDll) FileVersion: $dllVer" -ForegroundColor Green
 
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-if (Test-Path $vswhere) {
+function Invoke-StackFrameAudit([string]$BinaryPath) {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) { return }
     $vsPath = & $vswhere -latest -products * -property installationPath | Select-Object -First 1
     $vsDev = if ($vsPath) { Join-Path $vsPath "Common7\Tools\VsDevCmd.bat" } else { $null }
-    if ($vsDev -and (Test-Path $vsDev)) {
-        $vcArch = if ($Arch -eq "arm64") { "arm64" } else { "amd64" }
-        $vcHost = if ([Environment]::Is64BitOperatingSystem) {
-            try {
-                if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant() -eq "arm64") { "arm64" } else { "amd64" }
-            } catch { "amd64" }
-        } else { "amd64" }
-        $dis = cmd /c "`"$vsDev`" -no_logo -arch=$vcArch -host_arch=$vcHost >nul && dumpbin /disasm `"$codecDll`""
-        if ($LASTEXITCODE -eq 0 -and $dis) {
-            $oversized = [System.Collections.Generic.List[string]]::new()
-            foreach ($line in $dis) {
-                if ($Arch -eq "x64" -and $line -match "sub\s+rsp,([0-9A-Fa-f]+)h?") {
-                    $sz = [Convert]::ToInt32($Matches[1], 16)
-                    if ($sz -ge 4096) { $oversized.Add("$sz bytes: $($line.Trim())") }
-                } elseif ($Arch -eq "arm64" -and $line -match "sub\s+sp,sp,#(0x[0-9A-Fa-f]+|[0-9]+)") {
-                    $rawImm = $Matches[1]
-                    $sz = if ($rawImm.StartsWith("0x")) { [Convert]::ToInt32($rawImm.Substring(2), 16) } else { [int]$rawImm }
-                    if ($sz -ge 4096) { $oversized.Add("$sz bytes: $($line.Trim())") }
-                }
+    if (-not $vsDev -or -not (Test-Path $vsDev)) { return }
+
+    $vcArch = if ($Arch -eq "arm64") { "arm64" } else { "amd64" }
+    $vcHost = if ([Environment]::Is64BitOperatingSystem) {
+        try {
+            if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant() -eq "arm64") { "arm64" } else { "amd64" }
+        } catch { "amd64" }
+    } else { "amd64" }
+    $dis = cmd /c "`"$vsDev`" -no_logo -arch=$vcArch -host_arch=$vcHost >nul && dumpbin /disasm `"$BinaryPath`""
+    if ($LASTEXITCODE -eq 0 -and $dis) {
+        $oversized = [System.Collections.Generic.List[string]]::new()
+        foreach ($line in $dis) {
+            if ($Arch -eq "x64" -and $line -match "sub\s+rsp,([0-9A-Fa-f]+)h?") {
+                $sz = [Convert]::ToInt32($Matches[1], 16)
+                if ($sz -ge 4096) { $oversized.Add("$sz bytes: $($line.Trim())") }
+            } elseif ($Arch -eq "arm64" -and $line -match "sub\s+sp,sp,#(0x[0-9A-Fa-f]+|[0-9]+)") {
+                $rawImm = $Matches[1]
+                $sz = if ($rawImm.StartsWith("0x")) { [Convert]::ToInt32($rawImm.Substring(2), 16) } else { [int]$rawImm }
+                if ($sz -ge 4096) { $oversized.Add("$sz bytes: $($line.Trim())") }
             }
-            $chkCalls = $dis | Select-String "__chkstk"
-            if ($oversized.Count -gt 0 -or $chkCalls) {
-                throw "Oversized stack frame (>= 4096 bytes) detected in $(Split-Path -Leaf $codecDll): $($oversized -join '; ')"
-            }
-            Write-Host "   Stack-frame audit OK: 0 frames >= 4096 bytes." -ForegroundColor Green
         }
+        $chkCalls = $dis | Select-String "__chkstk"
+        if ($oversized.Count -gt 0 -or $chkCalls) {
+            throw "Oversized stack frame (>= 4096 bytes) detected in $(Split-Path -Leaf $BinaryPath): $($oversized -join '; ')"
+        }
+        Write-Host "   Stack-frame audit OK ($(Split-Path -Leaf $BinaryPath)): 0 frames >= 4096 bytes." -ForegroundColor Green
     }
 }
 
-Write-Host "=== [3/3] Package checksums & portable ZIP checks ===" -ForegroundColor Cyan
+if (Test-Path $probeExe) {
+    Invoke-StackFrameAudit $probeExe
+}
+
+if ($codecDll) {
+    $dllVer = (Get-Item $codecDll).VersionInfo.FileVersion.Split(' ')[0]
+    if (-not $dllVer.StartsWith("$appVersion.")) {
+        throw "$(Split-Path -Leaf $codecDll) FileVersion mismatch: expected $appVersion.*, got $dllVer"
+    }
+    Write-Host "   $(Split-Path -Leaf $codecDll) FileVersion: $dllVer" -ForegroundColor Green
+    Invoke-StackFrameAudit $codecDll
+}
+
+Write-Host "=== [3/3] Local .CRM probe smoke & package checks ===" -ForegroundColor Cyan
+$localCrm = Get-ChildItem -Path $RepoRoot -Filter "*.CRM" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($localCrm -and (Test-Path $probeExe)) {
+    $tmpOut = Join-Path $env:TEMP "CRMProbeSmoke_$([Guid]::NewGuid().ToString('N')).png"
+    try {
+        & $probeExe $localCrm.FullName --low-stack --half --out $tmpOut
+        if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+        if (-not (Test-Path $tmpOut) -or (Get-Item $tmpOut).Length -le 0) {
+            throw "crm_probe.exe did not produce a valid PNG output."
+        }
+        Write-Host "   Local .CRM --low-stack smoke test OK ($($localCrm.Name))." -ForegroundColor Green
+    } finally {
+        Remove-Item -Path $tmpOut -Force -ErrorAction SilentlyContinue
+    }
+} else {
+    Write-Host "   No local .CRM sample present; skipping live .CRM decode smoke test." -ForegroundColor Gray
+}
+
 if (Test-Path $DistDir) {
     $sumsPath = Join-Path $DistDir "SHA256SUMS.txt"
     if (Test-Path $sumsPath) {
