@@ -111,19 +111,36 @@ if ($codecDll) {
     Invoke-StackFrameAudit $codecDll
 }
 
-Write-Host "=== [3/3] Local .CRM probe smoke & package checks ===" -ForegroundColor Cyan
+Write-Host "=== [3/3] Local .CRM probe/thumbnail smoke & package checks ===" -ForegroundColor Cyan
 $localCrm = Get-ChildItem -Path $RepoRoot -Filter "*.CRM" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+$testThumbExe = Join-Path $BuildBin "test_thumb.exe"
 if ($localCrm -and (Test-Path $probeExe)) {
     $tmpOut = Join-Path $env:TEMP "CRMProbeSmoke_$([Guid]::NewGuid().ToString('N')).png"
+    $tmpThumbOut = Join-Path $env:TEMP "CRMThumbSmoke_$([Guid]::NewGuid().ToString('N')).png"
+    $tmpShellThumbOut = Join-Path $env:TEMP "CRMThumbShellSmoke_$([Guid]::NewGuid().ToString('N')).png"
     try {
         & $probeExe $localCrm.FullName --low-stack --half --out $tmpOut
-        if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+        if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe --half failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
         if (-not (Test-Path $tmpOut) -or (Get-Item $tmpOut).Length -le 0) {
-            throw "crm_probe.exe did not produce a valid PNG output."
+            throw "crm_probe.exe --half did not produce a valid PNG output."
         }
-        Write-Host "   Local .CRM --low-stack smoke test OK ($($localCrm.Name))." -ForegroundColor Green
+
+        & $probeExe $localCrm.FullName --low-stack --maxframes 1 --thumb --out $tmpThumbOut
+        if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe --thumb failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+        if (-not (Test-Path $tmpThumbOut) -or (Get-Item $tmpThumbOut).Length -le 0) {
+            throw "crm_probe.exe --thumb did not produce a valid PNG output."
+        }
+
+        if ($codecDll -and (Test-Path $testThumbExe)) {
+            & $testThumbExe $localCrm.FullName $tmpShellThumbOut --cx 256 --low-stack --threads 4 --dll $codecDll
+            if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+            if (-not (Test-Path $tmpShellThumbOut) -or (Get-Item $tmpShellThumbOut).Length -le 0) {
+                throw "test_thumb.exe did not produce a valid PNG output."
+            }
+        }
+        Write-Host "   Local .CRM --low-stack probe & thumbnail smoke tests OK ($($localCrm.Name))." -ForegroundColor Green
     } finally {
-        Remove-Item -Path $tmpOut -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path $tmpOut, $tmpThumbOut, $tmpShellThumbOut -Force -ErrorAction SilentlyContinue
     }
 } else {
     Write-Host "   No local .CRM sample present; skipping live .CRM decode smoke test." -ForegroundColor Gray

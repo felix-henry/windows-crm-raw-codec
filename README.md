@@ -1,6 +1,6 @@
 # Canon CRM Cinema RAW Light Codec (Windows 10 / 11)
 
-Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema RAW Light)** files (including 7K RAW from cameras such as the **Canon EOS C50**, C80, C400, R5 C, C70, C200, C300 Mark III, and C500 Mark II), powered by **LibRaw**.
+Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema RAW Light)** files across **4K to 8K** (including **Canon EOS R6 Mark III**, EOS C50, R5 / R5 C / R5 Mark II, R1, R3, C80, C400, C70, C200, C300 Mark III, and C500 Mark II), powered by **LibRaw**.
 
 > **Status:** Early development (`pre-v1.0` — no public releases published yet).
 
@@ -18,8 +18,17 @@ Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema 
 
 ## Supported Cameras
 
-Targets **Canon Cinema EOS `.CRM` (Cinema RAW Light)** cameras supported by LibRaw, including:
-- **Compact & Full-Frame Cinema EOS:** **EOS C50**, C80, C400, C70, C200, C300 Mark III, C500 Mark II, EOS R5 C
+Designed generically across all **Canon `.CRM` (Cinema RAW Light — HQ / ST / LT)** resolutions from **4K to 8K** (including 17:9 DCI and 3:2 Open Gate):
+
+- **Verified & Natively Supported in LibRaw (Full Preview + RAW Decode):**
+  - **7K:** **Canon EOS R6 Mark III** *(Open Gate 3:2 & DCI 17:9)*, **EOS C50**
+  - **8K:** EOS R5, EOS R5 C, EOS R5 Mark II
+  - **6K:** EOS R1, EOS R3
+- **Cinema EOS `.CRM` Lineup (Embedded Container Previews + Generic CRX Support):**
+  - **6K / 5.9K:** EOS C400, EOS C80, EOS C500 Mark II
+  - **4K:** EOS C300 Mark III, EOS C200, EOS C70 *(firmware update)*
+
+*(And all cropped 4K / Super 35 / Super 16 `.CRM` modes recorded by the cameras above.)*
 
 ---
 

@@ -94,7 +94,7 @@ jobs:
             build/bin/libraw.dll
             build/bin/vcomp140.dll
             build/bin/crm_probe.exe
-            build/bin/test_decoder.exe
+            build/bin/test_thumb.exe
             build/bin/Install.exe
             build/bin/Uninstall.exe
 

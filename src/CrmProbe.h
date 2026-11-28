@@ -22,6 +22,7 @@ struct CrmThumbEntry
     int format = 0;
     uint32_t width = 0;
     uint32_t height = 0;
+    int flip = 0;
     uint64_t offset = 0;
     uint32_t length = 0;
 };
@@ -76,7 +77,9 @@ struct CrmDecodeOptions
     bool decodeImage = false;
     bool tryEmbeddedThumb = false;
     int demosaicQuality = 2;     // 0=linear, 2=PPG, 3=AHD
-    int highlightMode = 2;
+    int highlightMode = 2;       // 0=clip, 2=blend, 5=rebuild
+    int noAutoBright = 0;
+    bool scanTopBoxes = true;
 };
 
 struct CrmImageBGR24
@@ -89,8 +92,13 @@ struct CrmImageBGR24
 };
 
 /**
- * Inspects top-level ISO-BMFF boxes from IStream without buffering file payloads,
- * then opens and optionally decodes a frame via heap-allocated LibRaw.
+ * Fast header-only check verifying that stream starts with an ISO-BMFF 'ftypcrx ' box.
+ */
+bool QuickProbeFtypCrx(IStream* stream);
+
+/**
+ * Inspects top-level ISO-BMFF boxes (when requested) without buffering file payloads,
+ * then opens and optionally decodes a frame or embedded preview via heap-allocated LibRaw.
  */
 HRESULT ProbeAndDecodeCrmStream(
     IStream* stream,

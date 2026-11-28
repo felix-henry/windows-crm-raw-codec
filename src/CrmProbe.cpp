@@ -56,6 +56,56 @@ std::string CopyTrimmed(const char* src, size_t maxLen)
     return std::string(src, len);
 }
 
+WICBitmapTransformOptions MapExifOrientationToWicTransform(uint16_t exifOrient)
+{
+    switch (exifOrient)
+    {
+    case 2: return WICBitmapTransformFlipHorizontal;
+    case 3: return WICBitmapTransformRotate180;
+    case 4: return WICBitmapTransformFlipVertical;
+    case 5: return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal);
+    case 6: return WICBitmapTransformRotate90;
+    case 7: return static_cast<WICBitmapTransformOptions>(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal);
+    case 8: return WICBitmapTransformRotate270;
+    default: return WICBitmapTransformRotate0;
+    }
+}
+
+WICBitmapTransformOptions MapLibRawFlipToWicTransform(int flip)
+{
+    switch (flip)
+    {
+    case 3: return WICBitmapTransformRotate180;
+    case 5: return WICBitmapTransformRotate270;
+    case 6: return WICBitmapTransformRotate90;
+    default: return WICBitmapTransformRotate0;
+    }
+}
+
+uint16_t ReadJpegFrameExifOrientation(IWICBitmapFrameDecode* frame)
+{
+    if (!frame)
+        return 0;
+
+    IWICMetadataQueryReader* qr = nullptr;
+    if (FAILED(frame->GetMetadataQueryReader(&qr)) || !qr)
+        return 0;
+
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    uint16_t orient = 0;
+    if (SUCCEEDED(qr->GetMetadataByName(L"/app1/ifd/{ushort=274}", &pv)))
+    {
+        if (pv.vt == VT_UI2)
+            orient = pv.uiVal;
+        else if (pv.vt == VT_UI4)
+            orient = static_cast<uint16_t>(pv.ulVal);
+    }
+    PropVariantClear(&pv);
+    qr->Release();
+    return orient;
+}
+
 bool ScanTopLevelBoxes(IStream* stream, CrmProbeReport& report)
 {
     LARGE_INTEGER zero{};
@@ -132,7 +182,7 @@ bool ScanTopLevelBoxes(IStream* stream, CrmProbeReport& report)
     return report.isFtypCrx;
 }
 
-bool DecodeJpegThumbToBGR24(const uint8_t* data, size_t size, CrmImageBGR24& outImage)
+bool DecodeJpegThumbToBGR24(const uint8_t* data, size_t size, int fallbackFlip, CrmImageBGR24& outImage)
 {
     if (!data || size == 0 || size > (std::numeric_limits<DWORD>::max)())
         return false;
@@ -154,23 +204,40 @@ bool DecodeJpegThumbToBGR24(const uint8_t* data, size_t size, CrmImageBGR24& out
                 IWICBitmapFrameDecode* frame = nullptr;
                 if (SUCCEEDED(dec->GetFrame(0, &frame)) && frame)
                 {
+                    const uint16_t jpegOrient = ReadJpegFrameExifOrientation(frame);
                     IWICFormatConverter* conv = nullptr;
                     if (SUCCEEDED(factory->CreateFormatConverter(&conv)) && conv)
                     {
                         if (SUCCEEDED(conv->Initialize(
                                 frame, GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)))
                         {
+                            IWICBitmapSource* source = conv;
+                            IWICBitmapFlipRotator* rotator = nullptr;
+
+                            const WICBitmapTransformOptions xform = (jpegOrient > 1)
+                                ? MapExifOrientationToWicTransform(jpegOrient)
+                                : (jpegOrient == 1 ? WICBitmapTransformRotate0
+                                                   : MapLibRawFlipToWicTransform(fallbackFlip));
+                            if (xform != WICBitmapTransformRotate0 &&
+                                SUCCEEDED(factory->CreateBitmapFlipRotator(&rotator)) && rotator &&
+                                SUCCEEDED(rotator->Initialize(conv, xform)))
+                            {
+                                source = rotator;
+                            }
+
                             UINT w = 0, h = 0;
-                            if (SUCCEEDED(conv->GetSize(&w, &h)) && w > 0 && h > 0)
+                            if (SUCCEEDED(source->GetSize(&w, &h)) && w > 0 && h > 0)
                             {
                                 outImage.width = w;
                                 outImage.height = h;
                                 outImage.stride = w * 3u;
                                 outImage.fromEmbeddedThumb = true;
                                 outImage.pixels.resize(static_cast<size_t>(outImage.stride) * h);
-                                ok = SUCCEEDED(conv->CopyPixels(
+                                ok = SUCCEEDED(source->CopyPixels(
                                     nullptr, outImage.stride, static_cast<UINT>(outImage.pixels.size()), outImage.pixels.data()));
                             }
+                            if (rotator)
+                                rotator->Release();
                         }
                         conv->Release();
                     }
@@ -184,7 +251,115 @@ bool DecodeJpegThumbToBGR24(const uint8_t* data, size_t size, CrmImageBGR24& out
     factory->Release();
     return ok;
 }
+
+bool TryDecodeLargestEmbeddedThumb(IStream* stream, const CrmProbeReport& report, CrmImageBGR24& outImage)
+{
+    if (!stream || report.embeddedThumbs.empty())
+        return false;
+
+    const CrmThumbEntry* best = nullptr;
+    uint64_t bestArea = 0;
+    for (const auto& entry : report.embeddedThumbs)
+    {
+        if (entry.format != LIBRAW_INTERNAL_THUMBNAIL_JPEG ||
+            entry.offset == 0 || entry.length == 0 || entry.length > 64u * 1024u * 1024u)
+        {
+            continue;
+        }
+        const uint64_t area = static_cast<uint64_t>(entry.width) * static_cast<uint64_t>(entry.height);
+        if (!best || area >= bestArea)
+        {
+            best = &entry;
+            bestArea = area;
+        }
+    }
+
+    if (!best)
+        return false;
+
+    LARGE_INTEGER li{};
+    li.QuadPart = static_cast<LONGLONG>(best->offset);
+    if (FAILED(stream->Seek(li, STREAM_SEEK_SET, nullptr)))
+        return false;
+
+    std::vector<uint8_t> jpegBytes(best->length);
+    if (!ReadExact(stream, jpegBytes.data(), static_cast<ULONG>(best->length)))
+        return false;
+
+    const int flip = (best->flip != 0 && best->flip != 0xFFFF) ? best->flip : report.flip;
+    return DecodeJpegThumbToBGR24(jpegBytes.data(), jpegBytes.size(), flip, outImage);
+}
+
+bool CopyMemImageToBGR24(const libraw_processed_image_t& img, CrmImageBGR24& outImage)
+{
+    if (img.type != LIBRAW_IMAGE_BITMAP || img.bits != 8 || img.width == 0 || img.height == 0)
+        return false;
+
+    const uint32_t w = img.width;
+    const uint32_t h = img.height;
+    outImage.width = w;
+    outImage.height = h;
+    outImage.stride = w * 3u;
+    outImage.fromEmbeddedThumb = false;
+    outImage.pixels.resize(static_cast<size_t>(outImage.stride) * h);
+
+    if (img.colors == 1)
+    {
+        for (uint32_t y = 0; y < h; ++y)
+        {
+            const uint8_t* srcRow = img.data + static_cast<size_t>(y) * w;
+            uint8_t* dstRow = outImage.pixels.data() + static_cast<size_t>(y) * outImage.stride;
+            for (uint32_t x = 0; x < w; ++x)
+            {
+                const uint8_t v = srcRow[x];
+                dstRow[x * 3 + 0] = v;
+                dstRow[x * 3 + 1] = v;
+                dstRow[x * 3 + 2] = v;
+            }
+        }
+        return true;
+    }
+
+    if (img.colors >= 3)
+    {
+        const uint32_t c = img.colors;
+        for (uint32_t y = 0; y < h; ++y)
+        {
+            const uint8_t* srcRow = img.data + static_cast<size_t>(y) * w * c;
+            uint8_t* dstRow = outImage.pixels.data() + static_cast<size_t>(y) * outImage.stride;
+            for (uint32_t x = 0; x < w; ++x)
+            {
+                dstRow[x * 3 + 0] = srcRow[x * c + 2];
+                dstRow[x * 3 + 1] = srcRow[x * c + 1];
+                dstRow[x * 3 + 2] = srcRow[x * c + 0];
+            }
+        }
+        return true;
+    }
+
+    return false;
+}
 } // namespace
+
+bool QuickProbeFtypCrx(IStream* stream)
+{
+    if (!stream)
+        return false;
+
+    LARGE_INTEGER zero{};
+    if (FAILED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)))
+        return false;
+
+    uint8_t header[16]{};
+    if (!ReadExact(stream, header, 16))
+        return false;
+
+    const uint32_t ftypSize = ReadBE32(header);
+    if (ftypSize < 16 || ftypSize > 65536)
+        return false;
+
+    return std::memcmp(header + 4, "ftypcrx ", 8) == 0;
+}
 
 HRESULT ProbeAndDecodeCrmStream(
     IStream* stream,
@@ -198,7 +373,17 @@ HRESULT ProbeAndDecodeCrmStream(
     if (!stream)
         return E_INVALIDARG;
 
-    ScanTopLevelBoxes(stream, outReport);
+    if (opts.scanTopBoxes)
+    {
+        ScanTopLevelBoxes(stream, outReport);
+    }
+    else
+    {
+        if (!QuickProbeFtypCrx(stream))
+            return E_FAIL;
+        outReport.isFtypCrx = true;
+        outReport.majorBrand = "crx ";
+    }
 
     // Heap-allocate LibRaw (~750 KB) so worker threads with 512 KB stacks never overflow.
     auto processor = std::make_unique<LibRaw>(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK);
@@ -208,7 +393,7 @@ HRESULT ProbeAndDecodeCrmStream(
 
     auto& rp = processor->imgdata.rawparams;
     rp.options |= LIBRAW_RAWOPTIONS_CR3_DYNAMIC_FRAME_LIMIT;
-    rp.cr3_maxframes = opts.maxFrames;
+    rp.cr3_maxframes = (opts.maxFrames > 0) ? (std::max)(opts.maxFrames, opts.frameIndex + 1) : 0;
     rp.shot_select = opts.frameIndex;
 
     auto& params = processor->imgdata.params;
@@ -220,7 +405,7 @@ HRESULT ProbeAndDecodeCrmStream(
     params.gamm[0] = 1.0 / 2.4;
     params.gamm[1] = 12.92;
     params.highlight = opts.highlightMode;
-    params.no_auto_bright = 0;
+    params.no_auto_bright = opts.noAutoBright ? 1 : 0;
     params.auto_bright_thr = 0.001f;
     params.half_size = opts.halfSize ? 1 : 0;
     params.user_qual = opts.halfSize ? 0 : opts.demosaicQuality;
@@ -278,6 +463,7 @@ HRESULT ProbeAndDecodeCrmStream(
         entry.format = static_cast<int>(item.tformat);
         entry.width = item.twidth;
         entry.height = item.theight;
+        entry.flip = static_cast<int>(item.tflip);
         entry.offset = static_cast<uint64_t>(item.toffset);
         entry.length = item.tlength;
         outReport.embeddedThumbs.push_back(entry);
@@ -285,23 +471,34 @@ HRESULT ProbeAndDecodeCrmStream(
 
     int outW = 0, outH = 0, outColors = 0, outBps = 0;
     processor->get_mem_image_format(&outW, &outH, &outColors, &outBps);
-    outReport.outWidth = static_cast<uint16_t>(std::max(0, outW));
-    outReport.outHeight = static_cast<uint16_t>(std::max(0, outH));
+    outReport.outWidth = static_cast<uint16_t>((std::max)(0, outW));
+    outReport.outHeight = static_cast<uint16_t>((std::max)(0, outH));
 
     if (!opts.decodeImage || !outImage)
         return S_OK;
 
-    if (opts.tryEmbeddedThumb && processor->unpack_thumb() == LIBRAW_SUCCESS)
+    if (opts.tryEmbeddedThumb)
     {
-        int err = 0;
-        libraw_processed_image_t* thumb = processor->dcraw_make_mem_thumb(&err);
-        if (thumb)
+        if (TryDecodeLargestEmbeddedThumb(stream, outReport, *outImage))
         {
-            const bool decoded = (thumb->type == LIBRAW_IMAGE_JPEG && thumb->data_size > 0) &&
-                                 DecodeJpegThumbToBGR24(thumb->data, thumb->data_size, *outImage);
-            LibRaw::dcraw_clear_mem(thumb);
-            if (decoded)
-                return S_OK;
+            processor->recycle();
+            return S_OK;
+        }
+        if (processor->unpack_thumb() == LIBRAW_SUCCESS)
+        {
+            int err = 0;
+            libraw_processed_image_t* thumb = processor->dcraw_make_mem_thumb(&err);
+            if (thumb)
+            {
+                const bool decoded = (thumb->type == LIBRAW_IMAGE_JPEG && thumb->data_size > 0) &&
+                                     DecodeJpegThumbToBGR24(thumb->data, thumb->data_size, outReport.flip, *outImage);
+                LibRaw::dcraw_clear_mem(thumb);
+                if (decoded)
+                {
+                    processor->recycle();
+                    return S_OK;
+                }
+            }
         }
     }
 
@@ -320,19 +517,34 @@ HRESULT ProbeAndDecodeCrmStream(
         return E_FAIL;
 
     processor->get_mem_image_format(&outW, &outH, &outColors, &outBps);
-    if (outW <= 0 || outH <= 0 || outColors != 3 || outBps != 8)
+    if (outW <= 0 || outH <= 0 || outBps != 8)
         return E_FAIL;
 
     outReport.outWidth = static_cast<uint16_t>(outW);
     outReport.outHeight = static_cast<uint16_t>(outH);
 
-    outImage->width = static_cast<uint32_t>(outW);
-    outImage->height = static_cast<uint32_t>(outH);
-    outImage->stride = outImage->width * 3u;
-    outImage->fromEmbeddedThumb = false;
-    outImage->pixels.resize(static_cast<size_t>(outImage->stride) * outImage->height);
+    if (outColors == 3)
+    {
+        outImage->width = static_cast<uint32_t>(outW);
+        outImage->height = static_cast<uint32_t>(outH);
+        outImage->stride = outImage->width * 3u;
+        outImage->fromEmbeddedThumb = false;
+        outImage->pixels.resize(static_cast<size_t>(outImage->stride) * outImage->height);
 
-    const int copyRc = processor->copy_mem_image(outImage->pixels.data(), static_cast<int>(outImage->stride), 1 /* BGR */);
+        const int copyRc = processor->copy_mem_image(outImage->pixels.data(), static_cast<int>(outImage->stride), 1 /* BGR */);
+        processor->recycle();
+        return (copyRc == LIBRAW_SUCCESS) ? S_OK : E_FAIL;
+    }
+
+    int memErr = 0;
+    libraw_processed_image_t* memImg = processor->dcraw_make_mem_image(&memErr);
+    if (!memImg)
+    {
+        processor->recycle();
+        return E_FAIL;
+    }
+    const bool ok = CopyMemImageToBGR24(*memImg, *outImage);
+    LibRaw::dcraw_clear_mem(memImg);
     processor->recycle();
-    return (copyRc == LIBRAW_SUCCESS) ? S_OK : E_FAIL;
+    return ok ? S_OK : E_FAIL;
 }

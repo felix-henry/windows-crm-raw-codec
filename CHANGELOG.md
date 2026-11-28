@@ -5,6 +5,11 @@ For short, plain-English release notes used automatically on GitHub Releases (`v
 
 ## Unreleased
 
+- **Windows Shell `IThumbnailProvider` (`CRMThumbnailProvider.dll`) & `test_thumb.exe`**:
+  - Added `CRMThumbnailProvider.dll` (`src/CrmThumbnailProvider.*`, `src/ClassFactory.*`, `src/Registry.*`, `src/DllMain.cpp`, `src/Guid.h`, `src/CRMCodec.def`, `src/CRMCodec.rc`) implementing `IInitializeWithStream` + `IThumbnailProvider` bound strictly to `.crm` (`PerceivedType = video`, no `ftypcrx ` WIC collision with `CR3WICCodec`).
+  - Added `/DELAYLOAD:libraw.dll` sibling loader (`EnsureLibRawLoaded`), `DllInstall` (`user` HKCU non-admin + HKLM machine-wide), and optional `HKCU`/`HKLM\SOFTWARE\CRMCodec` overrides (`ThumbnailMode`, `DemosaicQuality`, `HighlightMode`, `NoAutoBright`).
+  - Refined `src/CrmProbe.*` (preview & orientation refinement): picks largest embedded JPEG preview (`PRVW` before `THMB`), applies EXIF / LibRaw orientation transforms, clamps `cr3_maxframes > frameIndex`, and supports non-3-channel bitmap fallback.
+  - Added `tools/test_thumb.cpp` (`test_thumb.exe`) and updated `tests/run_tests.ps1` with multi-threaded 512 KB low-stack verification (`--low-stack --threads 4`) and live Windows Shell (`IShellItemImageFactory`) verification (`0` stack frames `>= 4096` bytes).
 - **7K `.CRM` Build Setup & Diagnostic Probe (`crm_probe.exe`)**:
   - Added `CMakeLists.txt` (`0.1.0`) and `scripts/build.ps1` (clones & builds `LibRaw` with OpenMP and configures/builds `CRMCodec` via CMake + Ninja for `x64` / `ARM64`).
   - Added `src/StreamDatastream.*` (64-bit `IStream`-to-`LibRaw_abstract_datastream` adapter with 4×64 KB LRU block cache and >=128 KB streaming bypass for multi-gigabyte `.CRM` files).

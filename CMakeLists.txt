@@ -62,6 +62,83 @@ if(NOT VCOMP140_DLL)
 endif()
 
 # ----------------------------------------------------------------------------
+# CRMThumbnailProvider.dll - Native Shell IThumbnailProvider COM DLL (.crm)
+# ----------------------------------------------------------------------------
+add_library(CRMThumbnailProvider SHARED
+    src/DllMain.cpp
+    src/ClassFactory.cpp
+    src/ClassFactory.h
+    src/CrmThumbnailProvider.cpp
+    src/CrmThumbnailProvider.h
+    src/CrmProbe.cpp
+    src/CrmProbe.h
+    src/StreamDatastream.cpp
+    src/StreamDatastream.h
+    src/Registry.cpp
+    src/Registry.h
+    src/ComUtil.h
+    src/Guid.h
+    src/Version.h
+    src/CRMCodec.def
+    src/CRMCodec.rc
+)
+
+set_target_properties(CRMThumbnailProvider PROPERTIES
+    OUTPUT_NAME "CRMThumbnailProvider"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
+
+target_compile_definitions(CRMThumbnailProvider PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    CRM_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+    CRM_VER_MINOR=${PROJECT_VERSION_MINOR}
+    CRM_VER_PATCH=${PROJECT_VERSION_PATCH}
+)
+
+target_compile_options(CRMThumbnailProvider PRIVATE
+    /W4
+    /EHsc
+    /utf-8
+)
+
+target_link_libraries(CRMThumbnailProvider PRIVATE
+    LibRaw::LibRaw
+    delayimp
+    windowscodecs
+    gdi32
+    ole32
+    advapi32
+    shell32
+    shlwapi
+)
+
+target_link_options(CRMThumbnailProvider PRIVATE
+    "/DELAYLOAD:libraw.dll"
+)
+
+add_custom_command(TARGET CRMThumbnailProvider POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${LIBRAW_RUNTIME_DLL}"
+        "$<TARGET_FILE_DIR:CRMThumbnailProvider>/libraw.dll"
+    COMMENT "Copying libraw.dll alongside CRMThumbnailProvider.dll"
+)
+
+if(VCOMP140_DLL AND EXISTS "${VCOMP140_DLL}")
+    message(STATUS "Found OpenMP runtime: ${VCOMP140_DLL}")
+    add_custom_command(TARGET CRMThumbnailProvider POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${VCOMP140_DLL}"
+            "$<TARGET_FILE_DIR:CRMThumbnailProvider>/vcomp140.dll"
+        COMMENT "Copying vcomp140.dll alongside CRMThumbnailProvider.dll"
+    )
+endif()
+
+# ----------------------------------------------------------------------------
 # crm_probe.exe - Diagnostic & frame-decode CLI tool
 # ----------------------------------------------------------------------------
 add_executable(crm_probe
@@ -102,19 +179,37 @@ target_link_libraries(crm_probe PRIVATE
     shlwapi
 )
 
-add_custom_command(TARGET crm_probe POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${LIBRAW_RUNTIME_DLL}"
-        "$<TARGET_FILE_DIR:crm_probe>/libraw.dll"
-    COMMENT "Copying libraw.dll alongside crm_probe.exe"
+# ----------------------------------------------------------------------------
+# test_thumb.exe - Shell IThumbnailProvider & concurrency verification CLI
+# ----------------------------------------------------------------------------
+add_executable(test_thumb
+    tools/test_thumb.cpp
+    src/ComUtil.h
+    src/Guid.h
 )
 
-if(VCOMP140_DLL AND EXISTS "${VCOMP140_DLL}")
-    message(STATUS "Found OpenMP runtime: ${VCOMP140_DLL}")
-    add_custom_command(TARGET crm_probe POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${VCOMP140_DLL}"
-            "$<TARGET_FILE_DIR:crm_probe>/vcomp140.dll"
-        COMMENT "Copying vcomp140.dll alongside crm_probe.exe"
-    )
-endif()
+set_target_properties(test_thumb PROPERTIES
+    OUTPUT_NAME "test_thumb"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+target_compile_definitions(test_thumb PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+)
+
+target_compile_options(test_thumb PRIVATE
+    /W4
+    /EHsc
+    /utf-8
+)
+
+target_link_libraries(test_thumb PRIVATE
+    windowscodecs
+    ole32
+    shell32
+    shlwapi
+    gdi32
+)
