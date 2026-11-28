@@ -1,0 +1,10 @@
+* text=auto
+*.cpp text eol=crlf
+*.h text eol=crlf
+*.hlsl text eol=crlf
+*.rc text eol=crlf
+*.def text eol=crlf
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+*.yml text eol=lf
+CMakeLists.txt text eol=crlf
