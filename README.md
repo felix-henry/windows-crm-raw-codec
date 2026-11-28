@@ -9,9 +9,10 @@ Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema 
 ## Architecture Notes
 
 - **Container & Bitstream:** Canon `.CRM` uses an ISO-BMFF (`ftypcrx `) container with Canon's proprietary CRX RAW compression—closely related to `.CR3`, extended for multi-frame Cinema RAW Light tracks and large video files (> 2 GB).
+- **Clean Coexistence with `.CR3`:** Registered exclusively on the `.crm` extension (`IThumbnailProvider`) rather than global `ftypcrx ` WIC pattern matching, avoiding conflicts with [windows-cr3-raw-codec](https://github.com/felix-henry/windows-cr3-raw-codec).
 - **Color Pipeline:** Proper handling of Cinema Gamut / Canon Log (CLog2 / CLog3) metadata and conversion for accurate Windows previews.
 - **Explorer Thread-Stack Safety:** All `LibRaw` instances are heap-allocated to stay safe inside Windows Explorer worker threads (e.g. 512 KB stacks).
-- **Sibling Project:** Built alongside [windows-cr3-raw-codec](https://github.com/felix-henry/windows-cr3-raw-codec).
+- **Large-File Efficiency:** Header/offset parsing reads only container metadata (`moov`/frame offsets) rather than buffering multi-gigabyte video clips into memory.
 
 ---
 

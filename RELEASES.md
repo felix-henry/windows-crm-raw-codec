@@ -16,4 +16,4 @@ Initial repository setup and CI/test scaffolding aligned with `windows-cr3-raw-c
 - **`CRMCodec-x64-portable.zip`** — **Intel / AMD PCs (Portable):** Unzip all files first, then double-click `Install.exe`.
 - **`CRMCodec-arm64-portable.zip`** — **Snapdragon / ARM64 PCs (Portable):** Unzip all files first, then double-click `Install.exe`.
 
-> **Tip:** Uninstall anytime via **Windows Settings → Apps**. If old thumbnails still show up after installing, clear **Thumbnails** in **Disk Cleanup (`cleanmgr.exe`)**.
+> **Tip:** Uninstall anytime via **Windows Settings → Apps**. If generic file icons or missing thumbnails still show up after installing, clear **Thumbnails** in **Disk Cleanup (`cleanmgr.exe`)**.
