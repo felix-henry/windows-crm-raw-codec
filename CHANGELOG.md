@@ -3,6 +3,15 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
+## v0.2.0
+
+- **Streaming ISO-BMFF Demuxer & `CRMMediaSource.dll` (COM Media Foundation Source)**:
+  - Extracted shared Zero-Dependency ISO-BMFF / Canon TIFF metadata helpers into `src/CrmIsoBmff.h` (reused by both `CrmProbe.cpp` and `CrmDemuxer.cpp`) and shared COM registry helpers into `src/RegUtil.h`.
+  - Added `CrmDemuxer` (`src/CrmDemuxer.h` / `src/CrmDemuxer.cpp`) parsing `moov` → `trak` (`CRAW` video with `CMP1`/`IAD1` payloads and exact fractional FPS, synchronized multi-track `in24`/`ipcm`/`lpcm`/`twos`/`sowt` 24-bit/16-bit PCM audio via chunk tables, 64 KB per-track read-ahead cache + BE→LE conversion, `edts`/`elst` start offsets, `tmcd` timecode, and constant or variable `CTMD` per-frame metadata) over 64-bit `IStream` offsets with zero-copy `IMFMediaBuffer` video reads (`ReadVideoFrameIntoBuffer`).
+  - Extended `tools/crm_probe.cpp` with `--tracks`, `--audio-info`, `--audio-out <wav>`, `--audio-channels <2|4>`, and `--seek-ms <ms>` flags.
+  - Added `CRMMediaSource.dll` (`src/CrmMediaSource.*`, `src/MfByteStreamWrapper.h`, `src/MediaSourceRegistry.*`, `src/CrmMediaSourceDll.cpp`) implementing `IMFByteStreamHandler`, `IMFMediaSource`, `IMFMediaStream` (`MFVideoFormat_CCRX` + `MFAudioFormat_PCM` 48 kHz 24-bit LE in `4096`-frame packets with decoupled I/O locking), and `IMFRateControl` with `VT_I8` seeking, registered strictly under `.crm` and `video/x-canon-crm`.
+  - Added `tools/test_mf_source.cpp` (`test_mf_source.exe`) and updated `tests/run_tests.ps1` with `CRMMediaSource.dll` contract/reject/256 KB low-stack tests, a synthetic multi-chunk `.CRM` CI end-to-end test (`CRAW` + `2 × in24` BE→LE + `tmcd` + variable `CTMD` + seek + `MEEndOfStream`/`MEEndOfPresentation`), stack-frame audits (`0 frames >= 4096 bytes`), WAV RIFF/data integrity checks, and live tail-EOS verification across `.CRM` clips.
+
 ## v0.1.2
 
 - **Zero-LibRaw Fast-Path, Native WIC Downscaling & `CLog2`/`CLog3`/`PQ`/`HLG` Viewing LUT**:

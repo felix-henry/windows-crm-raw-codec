@@ -100,7 +100,7 @@ function Invoke-StackFrameAudit([string]$BinaryPath) {
     }
 }
 
-foreach ($bin in @($probeExe, $testThumbExe, $codecDll, (Join-Path $BuildBin "Install.exe"), (Join-Path $BuildBin "Uninstall.exe"), (Join-Path $BuildBin "Setup.exe"))) {
+foreach ($bin in @($probeExe, $testThumbExe, $codecDll, (Join-Path $BuildBin "CRMMediaSource.dll"), (Join-Path $BuildBin "test_mf_source.exe"), (Join-Path $BuildBin "Install.exe"), (Join-Path $BuildBin "Uninstall.exe"), (Join-Path $BuildBin "Setup.exe"))) {
     if (Test-Path $bin) {
         if ($bin.EndsWith(".dll")) {
             $dllVer = (Get-Item $bin).VersionInfo.FileVersion.Split(' ')[0]
@@ -114,9 +114,15 @@ foreach ($bin in @($probeExe, $testThumbExe, $codecDll, (Join-Path $BuildBin "In
 }
 
 Write-Host "=== [3/4] Contract, corrupt-stream, local .CRM 256 KB low-stack & package checks ===" -ForegroundColor Cyan
+$mediaSourceDll = Join-Path $BuildBin "CRMMediaSource.dll"
+$testMfExe = Join-Path $BuildBin "test_mf_source.exe"
 if ((Test-Path $codecDll) -and (Test-Path $testThumbExe)) {
     & $testThumbExe --contract $codecDll
     if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe --contract failed with exit code $LASTEXITCODE" }
+}
+if ((Test-Path $mediaSourceDll) -and (Test-Path $testMfExe)) {
+    & $testMfExe --contract $mediaSourceDll
+    if ($LASTEXITCODE -ne 0) { throw "test_mf_source.exe --contract failed with exit code $LASTEXITCODE" }
 }
 $localCrm = Get-ChildItem -Path (Join-Path $RepoRoot ".local\test_videos"), $RepoRoot -Filter "*.CRM" -File -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($localCrm -and (Test-Path $probeExe)) {
@@ -210,6 +216,31 @@ if ($localCrm -and (Test-Path $probeExe)) {
             }
         }
         Write-Host "   Local .CRM --low-stack probe & thumbnail smoke tests OK ($($localCrm.Name))." -ForegroundColor Green
+
+        if ((Test-Path $mediaSourceDll) -and (Test-Path $testMfExe)) {
+            $tmpWav = Join-Path $env:TEMP "CRMAudioSmoke_$([Guid]::NewGuid().ToString('N')).wav"
+            try {
+                & $probeExe $localCrm.FullName --tracks --audio-info --seek-ms 1000 --audio-out $tmpWav --low-stack
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpWav) -or (Get-Item $tmpWav).Length -le 44) {
+                    throw "crm_probe.exe --tracks/--audio-out failed on $($localCrm.Name)"
+                }
+                $wavBytes = [System.IO.File]::ReadAllBytes($tmpWav)
+                if ([System.Text.Encoding]::ASCII.GetString($wavBytes, 0, 4) -ne "RIFF" -or
+                    [System.Text.Encoding]::ASCII.GetString($wavBytes, 8, 4) -ne "WAVE" -or
+                    [System.Text.Encoding]::ASCII.GetString($wavBytes, 36, 4) -ne "data") {
+                    throw "Exported WAV header invalid on $($localCrm.Name)"
+                }
+                $dataChunkBytes = [BitConverter]::ToUInt32($wavBytes, 40)
+                if ($dataChunkBytes -eq 0 -or ($dataChunkBytes + 44) -ne $wavBytes.Length) {
+                    throw "Exported WAV data size mismatch ($dataChunkBytes vs $($wavBytes.Length - 44)) on $($localCrm.Name)"
+                }
+                & $testMfExe $localCrm.FullName --dll $mediaSourceDll --low-stack
+                if ($LASTEXITCODE -ne 0) { throw "test_mf_source.exe failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+                Write-Host "   Demuxer (--tracks/WAV/seek) & CRMMediaSource.dll live/EOS test OK ($($localCrm.Name))." -ForegroundColor Green
+            } finally {
+                Remove-Item -Path $tmpWav -Force -ErrorAction SilentlyContinue
+            }
+        }
 
         # Verify LightRaw (Quality=130) CRX RAW decode does not double-apply cam_mul (magenta cast)
         $lightCrm = $null

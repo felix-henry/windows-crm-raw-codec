@@ -2,7 +2,7 @@
 
 Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema RAW Light)** files across **4K to 8K** (including **Canon EOS R6 Mark III**, EOS C50, R5 / R5 C / R5 Mark II, R1, R3, C80, C400, C70, C200, C300 Mark III, and C500 Mark II), powered by **LibRaw**.
 
-> **Status:** Active **`v0.1.2` pre-release** — Explorer thumbnails + `Setup.exe` is tagged as a source-only pre-release under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases) (build locally via `scripts/build.ps1 -Package`); prebuilt binary installers will ship with **`v1.0.0`**.
+> **Status:** Active **`v0.2.0` pre-release** — Explorer thumbnails, `Setup.exe`, and the Media Foundation demuxer/source (`CRMMediaSource.dll`) are tagged as a source-only pre-release under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases) (build locally via `scripts/build.ps1 -Package`); binary installers will ship with **`v1.0.0`** after the video decoder & GPU LUT pipeline complete.
 
 ---
 
@@ -25,8 +25,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Package
 # Register per-user Shell thumbnail handler without Admin rights (or install via .\scripts\install.ps1 / Setup.exe)
 regsvr32 /s /n /i:user .\build\bin\CRMThumbnailProvider.dll
 
-# Run PowerShell AST, stack-frame audit (< 4096 bytes), smoke checks, and live Setup/Upgrade/Uninstall E2E tests
+# Run PowerShell AST, stack-frame audit (< 4096 bytes), smoke/MF-source checks, and live Setup/Upgrade/Uninstall E2E tests
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run_tests.ps1 -IncludeInstallTests
+
+# Inspect container tracks, timecode, audio sync, or export a 24-bit WAV via crm_probe.exe
+.\build\bin\crm_probe.exe "clip.CRM" --tracks --audio-info --seek-ms 1000 --audio-out "audio.wav"
 ```
 
 ---

@@ -1,5 +1,6 @@
 #include "CrmProbe.h"
 #include "ComUtil.h"
+#include "CrmIsoBmff.h"
 #include "StreamDatastream.h"
 #include <libraw/libraw.h>
 #include <wincodec.h>
@@ -11,6 +12,13 @@
 
 namespace
 {
+using crm::isobmff::Cmt3GammaInfo;
+using crm::isobmff::FindJpegSoiOffset;
+using crm::isobmff::ParseMoovCanonTiffAndThmb;
+using crm::isobmff::ReadBE32;
+using crm::isobmff::ReadBE64;
+using crm::isobmff::ReadExactStream;
+
 constexpr uint32_t kMaxDecodedDim = 32768u;
 
 bool AllocateBGR24(uint32_t width, uint32_t height, bool fromEmbeddedThumb, CrmImageBGR24& outImage)
@@ -34,33 +42,6 @@ bool AllocateBGR24(uint32_t width, uint32_t height, bool fromEmbeddedThumb, CrmI
     return true;
 }
 
-uint32_t ReadBE32(const uint8_t* p)
-{
-    return (static_cast<uint32_t>(p[0]) << 24) |
-           (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8) |
-           static_cast<uint32_t>(p[3]);
-}
-
-uint64_t ReadBE64(const uint8_t* p)
-{
-    return (static_cast<uint64_t>(ReadBE32(p)) << 32) | ReadBE32(p + 4);
-}
-
-bool ReadExact(IStream* stream, void* dst, ULONG bytes)
-{
-    auto* out = static_cast<uint8_t*>(dst);
-    ULONG total = 0;
-    while (total < bytes)
-    {
-        ULONG chunk = 0;
-        if (FAILED(stream->Read(out + total, bytes - total, &chunk)) || chunk == 0)
-            return false;
-        total += chunk;
-    }
-    return true;
-}
-
 double ElapsedMs(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER freq)
 {
     return (freq.QuadPart > 0)
@@ -80,143 +61,26 @@ std::string CopyTrimmed(const char* src, size_t maxLen)
     return std::string(src, len);
 }
 
-uint16_t ReadOrderedU16(const uint8_t* p, unsigned int ord)
-{
-    if (ord == 0x4d4d)
-        return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-    return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
-}
-
-uint32_t ReadOrderedU32(const uint8_t* p, unsigned int ord)
-{
-    if (ord == 0x4d4d)
-    {
-        return (static_cast<uint32_t>(p[0]) << 24) |
-               (static_cast<uint32_t>(p[1]) << 16) |
-               (static_cast<uint32_t>(p[2]) << 8) |
-               static_cast<uint32_t>(p[3]);
-    }
-    return static_cast<uint32_t>(p[0]) |
-           (static_cast<uint32_t>(p[1]) << 8) |
-           (static_cast<uint32_t>(p[2]) << 16) |
-           (static_cast<uint32_t>(p[3]) << 24);
-}
-
-bool HasValidTiffHeader(const uint8_t* buf, size_t len, unsigned int& outOrder)
-{
-    if (!buf || len <= 16)
-        return false;
-
-    if (buf[0] == 'I' && buf[1] == 'I' && buf[2] == 0x2A && buf[3] == 0x00)
-    {
-        outOrder = 0x4949;
-        return true;
-    }
-    if (buf[0] == 'M' && buf[1] == 'M' && buf[2] == 0x00 && buf[3] == 0x2A)
-    {
-        outOrder = 0x4d4d;
-        return true;
-    }
-    return false;
-}
-
-void ParseCanonTiffTags(const uint8_t* buf, size_t len, bool isCmt1, CrmFastPreviewInfo& info)
-{
-    unsigned int tiffOrd = 0;
-    if (!HasValidTiffHeader(buf, len, tiffOrd))
-        return;
-
-    const uint32_t ifdOffset = ReadOrderedU32(buf + 4, tiffOrd);
-    if (static_cast<uint64_t>(ifdOffset) + 2 > len)
-        return;
-
-    const uint16_t entryCount = ReadOrderedU16(buf + ifdOffset, tiffOrd);
-    const size_t entriesStart = static_cast<size_t>(ifdOffset) + 2;
-    if (entriesStart + static_cast<size_t>(entryCount) * 12 > len)
-        return;
-
-    for (uint16_t i = 0; i < entryCount; ++i)
-    {
-        const uint8_t* e = buf + entriesStart + static_cast<size_t>(i) * 12;
-        const uint16_t entryTag = ReadOrderedU16(e, tiffOrd);
-        const uint16_t entryType = ReadOrderedU16(e + 2, tiffOrd);
-        const uint32_t count = ReadOrderedU32(e + 4, tiffOrd);
-        const uint32_t valOff = ReadOrderedU32(e + 8, tiffOrd);
-
-        if (isCmt1)
-        {
-            if (entryTag == 0x0112 && entryType == 3 && count == 1)
-                info.exifOrientation = ReadOrderedU16(e + 8, tiffOrd);
-            continue;
-        }
-
-        if (entryTag == 0x4041 && entryType == 3 && count == 1)
-        {
-            info.customGammaFlags = ReadOrderedU16(e + 8, tiffOrd);
-        }
-        else if (entryTag == 0x4032 && entryType == 4 && count >= 2 &&
-                 static_cast<uint64_t>(valOff) + 8 <= len)
-        {
-            info.customGammaId = ReadOrderedU32(buf + valOff + 4, tiffOrd);
-        }
-        else if (entryTag == 0x4026 && static_cast<uint64_t>(valOff) + 48 <= len)
-        {
-            info.canonLog = static_cast<int>(ReadOrderedU32(buf + valOff + 44, tiffOrd));
-        }
-    }
-}
-
-bool FindJpegSoiOffset(const uint8_t* buf, size_t len, size_t maxSearch, size_t& outRelPos)
-{
-    const size_t limit = (std::min)(len, maxSearch);
-    for (size_t i = 0; i + 3 <= limit; ++i)
-    {
-        if (buf[i] == 0xFF && buf[i + 1] == 0xD8 && buf[i + 2] == 0xFF)
-        {
-            outRelPos = i;
-            return true;
-        }
-    }
-    return false;
-}
-
 void ParseMoovFastMetadata(const uint8_t* moov, size_t moovLen, uint64_t moovPayloadOffset, CrmFastPreviewInfo& info)
 {
-    uint64_t thmbFallbackOffset = 0;
-    uint32_t thmbFallbackLength = 0;
+    Cmt3GammaInfo gamma{};
+    gamma.canonLog = info.canonLog;
+    gamma.customGammaFlags = info.customGammaFlags;
+    gamma.customGammaId = info.customGammaId;
+    gamma.exifOrientation = info.exifOrientation;
 
-    for (size_t pos = 0; pos + 8 <= moovLen; ++pos)
-    {
-        const uint32_t tag = ReadBE32(moov + pos + 4);
-        if (tag == 0x434D5431u || tag == 0x434D5433u) // "CMT1" or "CMT3"
-        {
-            const uint32_t cmtSz = ReadBE32(moov + pos);
-            if (cmtSz >= 24 && pos + cmtSz <= moovLen)
-            {
-                unsigned int ignoredOrd = 0;
-                if (HasValidTiffHeader(moov + pos + 8, cmtSz - 8, ignoredOrd))
-                    ParseCanonTiffTags(moov + pos + 8, cmtSz - 8, tag == 0x434D5431u, info);
-            }
-        }
-        else if (tag == 0x54484D42u && thmbFallbackLength == 0) // "THMB"
-        {
-            const uint32_t thmbSz = ReadBE32(moov + pos);
-            if (thmbSz >= 32 && pos + thmbSz <= moovLen)
-            {
-                size_t soiRel = 0;
-                if (FindJpegSoiOffset(moov + pos + 8, thmbSz - 8, 64, soiRel))
-                {
-                    thmbFallbackOffset = moovPayloadOffset + pos + 8 + soiRel;
-                    thmbFallbackLength = static_cast<uint32_t>((pos + thmbSz) - (pos + 8 + soiRel));
-                }
-            }
-        }
-    }
+    uint64_t thmbOff = 0;
+    uint32_t thmbLen = 0;
+    ParseMoovCanonTiffAndThmb(moov, moovLen, moovPayloadOffset, gamma, &thmbOff, &thmbLen);
 
-    if (info.thumbLength == 0 && thmbFallbackLength > 0)
+    info.canonLog = gamma.canonLog;
+    info.customGammaFlags = gamma.customGammaFlags;
+    info.customGammaId = gamma.customGammaId;
+    info.exifOrientation = gamma.exifOrientation;
+    if (info.thumbLength == 0 && thmbLen > 0)
     {
-        info.thumbOffset = thmbFallbackOffset;
-        info.thumbLength = thmbFallbackLength;
+        info.thumbOffset = thmbOff;
+        info.thumbLength = thmbLen;
     }
 }
 
@@ -235,7 +99,7 @@ void TryExtractUuidPreview(IStream* stream, uint64_t payloadOffset, uint64_t pay
     LARGE_INTEGER li{};
     li.QuadPart = static_cast<LONGLONG>(payloadOffset);
     if (FAILED(stream->Seek(li, STREAM_SEEK_SET, nullptr)) ||
-        !ReadExact(stream, head.data(), static_cast<ULONG>(peekSize)))
+        !ReadExactStream(stream, head.data(), static_cast<ULONG>(peekSize)))
     {
         return;
     }
@@ -363,7 +227,7 @@ bool ScanTopLevelBoxes(IStream* stream, CrmProbeReport& report)
             break;
 
         uint8_t hdr[16]{};
-        if (!ReadExact(stream, hdr, 8))
+        if (!ReadExactStream(stream, hdr, 8))
             break;
 
         const uint32_t size32 = ReadBE32(hdr);
@@ -371,7 +235,7 @@ bool ScanTopLevelBoxes(IStream* stream, CrmProbeReport& report)
         bool is64 = false;
         if (size32 == 1)
         {
-            if (offset + 16 > report.fileSize || !ReadExact(stream, hdr + 8, 8))
+            if (offset + 16 > report.fileSize || !ReadExactStream(stream, hdr + 8, 8))
                 break;
             boxSize = ReadBE64(hdr + 8);
             is64 = true;
@@ -399,7 +263,7 @@ bool ScanTopLevelBoxes(IStream* stream, CrmProbeReport& report)
         {
             const uint64_t payloadBytes = boxSize - (is64 ? 16 : 8);
             std::vector<uint8_t> ftypData(static_cast<size_t>(payloadBytes));
-            if (ReadExact(stream, ftypData.data(), static_cast<ULONG>(payloadBytes)) && payloadBytes >= 8)
+            if (ReadExactStream(stream, ftypData.data(), static_cast<ULONG>(payloadBytes)) && payloadBytes >= 8)
             {
                 report.majorBrand.assign(reinterpret_cast<const char*>(ftypData.data()), 4);
                 report.isFtypCrx = (report.majorBrand == "crx ");
@@ -515,7 +379,7 @@ bool TryDecodeLargestEmbeddedThumb(IStream* stream, const CrmProbeReport& report
         return false;
 
     std::vector<uint8_t> jpegBytes(best->length);
-    if (!ReadExact(stream, jpegBytes.data(), static_cast<ULONG>(best->length)))
+    if (!ReadExactStream(stream, jpegBytes.data(), static_cast<ULONG>(best->length)))
         return false;
 
     const int flip = (best->flip != 0 && best->flip != 0xFFFF) ? best->flip : report.flip;
@@ -725,7 +589,7 @@ bool QuickProbeFtypCrx(IStream* stream)
         return false;
 
     uint8_t header[16]{};
-    if (!ReadExact(stream, header, 16))
+    if (!ReadExactStream(stream, header, 16))
         return false;
 
     const uint32_t ftypSize = ReadBE32(header);
@@ -789,7 +653,7 @@ bool ScanCrmFastPreview(IStream* stream, CrmFastPreviewInfo& outInfo)
             break;
 
         uint8_t hdr[16]{};
-        if (!ReadExact(stream, hdr, 8))
+        if (!ReadExactStream(stream, hdr, 8))
             break;
 
         const uint32_t size32 = ReadBE32(hdr);
@@ -797,7 +661,7 @@ bool ScanCrmFastPreview(IStream* stream, CrmFastPreviewInfo& outInfo)
         uint64_t hdrBytes = 8;
         if (size32 == 1)
         {
-            if (offset + 16 > fileSize || !ReadExact(stream, hdr + 8, 8))
+            if (offset + 16 > fileSize || !ReadExactStream(stream, hdr + 8, 8))
                 break;
             boxSize = ReadBE64(hdr + 8);
             hdrBytes = 16;
@@ -822,7 +686,7 @@ bool ScanCrmFastPreview(IStream* stream, CrmFastPreviewInfo& outInfo)
                 return false;
 
             uint8_t brand[4]{};
-            if (!ReadExact(stream, brand, 4) || std::memcmp(brand, "crx ", 4) != 0)
+            if (!ReadExactStream(stream, brand, 4) || std::memcmp(brand, "crx ", 4) != 0)
                 return false;
             outInfo.isFtypCrx = true;
         }
@@ -832,7 +696,7 @@ bool ScanCrmFastPreview(IStream* stream, CrmFastPreviewInfo& outInfo)
             if (boxSize > hdrBytes && boxSize <= 8ULL * 1024ULL * 1024ULL)
             {
                 std::vector<uint8_t> moov(static_cast<size_t>(boxSize - hdrBytes));
-                if (ReadExact(stream, moov.data(), static_cast<ULONG>(moov.size())))
+                if (ReadExactStream(stream, moov.data(), static_cast<ULONG>(moov.size())))
                     ParseMoovFastMetadata(moov.data(), moov.size(), offset + hdrBytes, outInfo);
             }
         }
@@ -873,7 +737,7 @@ HRESULT DecodeEmbeddedPreviewToHBitmap(
     LARGE_INTEGER li{};
     li.QuadPart = static_cast<LONGLONG>(info.thumbOffset);
     if (FAILED(stream->Seek(li, STREAM_SEEK_SET, nullptr)) ||
-        !ReadExact(stream, jpegBytes.data(), static_cast<ULONG>(jpegBytes.size())))
+        !ReadExactStream(stream, jpegBytes.data(), static_cast<ULONG>(jpegBytes.size())))
     {
         return E_FAIL;
     }

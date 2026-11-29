@@ -3,6 +3,15 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v0.2.0
+
+Milestone pre-release introducing the streaming ISO-BMFF container demuxer (`CrmDemuxer`) and Media Foundation byte-stream source (`CRMMediaSource.dll`), laying the foundation for native `.CRM` video & audio playback alongside Windows Explorer thumbnails.
+
+### 🎬 Streaming Demuxer & Media Foundation Source
+- **64-Bit Streaming ISO-BMFF Demuxer:** Parses `.CRM` (`ftypcrx `) tracks (`CRAW` video with `CMP1`/`IAD1`, `4 × in24` mono 24-bit BE / `ipcm` PCM audio, `tmcd` timecode, and fixed/variable `CTMD` metadata) without buffering multi-gigabyte `mdat` payloads.
+- **`CRMMediaSource.dll` (`IMFByteStreamHandler` / `IMFMediaSource`):** Streams `MFVideoFormat_CCRX` frames (zero-copy directly into `IMFMediaBuffer`) and synchronized 24-bit LE `MFAudioFormat_PCM` audio (`64 KB` per-track read-ahead cache) with 100-ns seeking, while rejecting non-`.CRM` streams cleanly.
+- **Expanded CLI & Automated Verification:** Added `--tracks`, `--audio-info`, `--audio-out <wav>`, `--audio-channels 2|4`, and `--seek-ms` to `crm_probe.exe`, plus `test_mf_source.exe` covering multi-chunk BE→LE PCM, seeking, and end-of-stream playback.
+
 ## v0.1.2
 
 Performance and color pre-release dramatically speeding up Windows Explorer `.CRM` thumbnails while unifying colors across `Normal`, `CLog2`, `CLog3`, `HDR PQ`, and `HDR HLG` profiles.

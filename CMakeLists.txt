@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CRMCodec VERSION 0.1.2 LANGUAGES CXX RC)
+project(CRMCodec VERSION 0.2.0 LANGUAGES CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "CRMCodec only supports Windows.")
@@ -148,6 +148,9 @@ add_executable(crm_probe
     tools/Tools.rc
     src/CrmProbe.cpp
     src/CrmProbe.h
+    src/CrmDemuxer.cpp
+    src/CrmDemuxer.h
+    src/CrmIsoBmff.h
     src/StreamDatastream.cpp
     src/StreamDatastream.h
     src/ComUtil.h
@@ -241,6 +244,109 @@ target_link_libraries(test_thumb PRIVATE
     shell32
     shlwapi
     gdi32
+)
+
+# ----------------------------------------------------------------------------
+# CRMMediaSource.dll - Media Foundation Byte-Stream Handler & Source (.crm)
+# ----------------------------------------------------------------------------
+add_library(CRMMediaSource SHARED
+    src/CrmMediaSourceDll.cpp
+    src/CrmMediaSource.cpp
+    src/CrmMediaSource.h
+    src/CrmDemuxer.cpp
+    src/CrmDemuxer.h
+    src/CrmIsoBmff.h
+    src/MfByteStreamWrapper.h
+    src/MediaSourceRegistry.cpp
+    src/MediaSourceRegistry.h
+    src/RegUtil.h
+    src/Guid.h
+    src/Version.h
+    src/CrmMediaSource.def
+    src/CrmMediaSource.rc
+)
+
+set_target_properties(CRMMediaSource PROPERTIES
+    OUTPUT_NAME "CRMMediaSource"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
+
+target_compile_definitions(CRMMediaSource PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    CRM_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+    CRM_VER_MINOR=${PROJECT_VERSION_MINOR}
+    CRM_VER_PATCH=${PROJECT_VERSION_PATCH}
+)
+
+target_compile_options(CRMMediaSource PRIVATE
+    /W4
+    /EHsc
+    /utf-8
+)
+
+target_link_libraries(CRMMediaSource PRIVATE
+    mfplat
+    mfuuid
+    mf
+    ole32
+    advapi32
+    shlwapi
+)
+
+# ----------------------------------------------------------------------------
+# test_mf_source.exe - Media Foundation Source & Demuxer verification CLI
+# ----------------------------------------------------------------------------
+add_executable(test_mf_source
+    tools/test_mf_source.cpp
+    tools/Tools.rc
+    src/CrmDemuxer.cpp
+    src/CrmDemuxer.h
+    src/CrmIsoBmff.h
+    src/ComUtil.h
+    src/Guid.h
+    src/Version.h
+)
+
+set_target_properties(test_mf_source PROPERTIES
+    OUTPUT_NAME "test_mf_source"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+if(CRM_STATIC_CRT_TOOLS)
+    set_property(TARGET test_mf_source PROPERTY
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+target_compile_definitions(test_mf_source PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    CRM_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+    CRM_VER_MINOR=${PROJECT_VERSION_MINOR}
+    CRM_VER_PATCH=${PROJECT_VERSION_PATCH}
+    CRM_TOOL_DESC="Canon CRM Media Foundation Source Verification CLI"
+    CRM_TOOL_INTERNAL="test_mf_source"
+    CRM_TOOL_FILENAME="test_mf_source.exe"
+)
+
+target_compile_options(test_mf_source PRIVATE
+    /W4
+    /EHsc
+    /utf-8
+)
+
+target_link_libraries(test_mf_source PRIVATE
+    mfplat
+    mfuuid
+    mf
+    ole32
+    shlwapi
 )
 
 # ----------------------------------------------------------------------------
