@@ -3,6 +3,15 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
+## v0.1.1
+
+- **Fix `CRM LightRaw` (`Quality == 130`) Magenta Color Cast in RAW Decoding**:
+  - Updated `src/CrmProbe.cpp` (`ProbeAndDecodeCrmStream`) to avoid double-applying camera white balance multipliers (`cam_mul`) in `LibRaw::dcraw_process()` on `CRM LightRaw` (`canon.Quality == 130`) clips when `LIBRAW_ASWB_APPLIED` is unset (`use_camera_wb = 0`, `use_auto_wb = 0`, `user_mul = {1.0f, 1.0f, 1.0f, 1.0f}`), resolving the purple/magenta cast on `LightRaw` + `CLog2`/`CLog3`/`PQ` thumbnails while keeping `Cam Mul` diagnostic reporting intact.
+  - Added an automated `LightRaw` channel-balance regression check to `tests/run_tests.ps1`.
+- **Add Per-User / All-Users Scope Dialog to Portable `Install.exe`**:
+  - Extracted shared install-scope `TaskDialogIndirect` and automatic UAC elevation logic (`ResolveInstallScope` / `PromptInstallScope`) into `tools/InstallCore.h`, linking `comctl32` for both `Install.exe` and `Setup.exe` (`CMakeLists.txt`).
+  - Portable ZIP `Install.exe` now presents the exact same **Install for me only** vs. **Install for all users** prompt and command-line flags (`--allusers` / `--currentuser` / `/quiet`) as standalone `Setup.exe`.
+
 ## v0.1.0
 
 - **Native Installers (`Setup.exe` / `Install.exe` / `Uninstall.exe`), Icon & E2E Packaging**:

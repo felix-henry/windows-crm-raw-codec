@@ -1,7 +1,9 @@
 #pragma once
+#pragma comment(linker,"\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 #include "SetupCommon.h"
 #include "../src/Version.h"
+#include <commctrl.h>
 #include <urlmon.h>
 
 namespace crmsetup
@@ -300,5 +302,173 @@ inline bool FinalizeCodecInstall(
     }
 
     return true;
+}
+
+inline constexpr int kBtnScopePerUser = 101;
+inline constexpr int kBtnScopeAllUsers = 102;
+
+inline HRESULT CALLBACK InstallScopeDialogCallback(HWND hwnd, UINT msg, WPARAM, LPARAM, LONG_PTR lpRefData)
+{
+    if (msg == TDN_CREATED && lpRefData == 1)
+        SendMessageW(hwnd, TDM_SET_BUTTON_ELEVATION_REQUIRED_STATE, kBtnScopeAllUsers, TRUE);
+    return S_OK;
+}
+
+enum class InstallScopeChoice
+{
+    Cancel,
+    PerUser,
+    AllUsers
+};
+
+inline InstallScopeChoice PromptInstallScope(
+    HINSTANCE hInstance,
+    bool currentlyElevated,
+    const std::wstring& userDir,
+    const std::wstring& adminDir)
+{
+    const std::wstring title = std::wstring(kAppTitle) + L" v" + CRM_VER_STR_W + L" – Setup";
+    const std::wstring perUserText = std::wstring(L(
+        L"Install for me only (no administrator rights)\n",
+        L"Nur für mich installieren (ohne Administratorrechte)\n")) + userDir;
+    const std::wstring allUsersText = std::wstring(L(
+        L"Install for all users (administrator)\n",
+        L"Für alle Benutzer installieren (Administratorrechte)\n")) + adminDir;
+
+    TASKDIALOG_BUTTON buttons[2]{};
+    if (currentlyElevated)
+    {
+        buttons[0] = {kBtnScopeAllUsers, allUsersText.c_str()};
+        buttons[1] = {kBtnScopePerUser, perUserText.c_str()};
+    }
+    else
+    {
+        buttons[0] = {kBtnScopePerUser, perUserText.c_str()};
+        buttons[1] = {kBtnScopeAllUsers, allUsersText.c_str()};
+    }
+
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof(cfg);
+    cfg.hInstance = hInstance;
+    cfg.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
+    cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    cfg.pszWindowTitle = title.c_str();
+    cfg.pszMainIcon = MAKEINTRESOURCEW(1);
+    cfg.pszMainInstruction = L(
+        L"Install Canon CRM Cinema RAW Light Codec",
+        L"Canon CRM Cinema RAW Light Codec installieren");
+    cfg.pszContent = L(
+        L"Renders .CRM Cinema RAW Light thumbnails in Windows Explorer (including automatic CLog2/CLog3/PQ RAW previews) "
+        L"without colliding with .CR3 still photo codecs. Existing installations in the chosen folder are updated automatically.",
+        L"Erzeugt .CRM-Cinema-RAW-Light-Thumbnails im Windows Explorer (inkl. automatischer CLog2-/CLog3-/PQ-RAW-Vorschauen) "
+        L"ohne Konflikt mit .CR3-Foto-Codecs. Bestehende Installationen im gewählten Ordner werden automatisch aktualisiert.");
+    cfg.cButtons = 2;
+    cfg.pButtons = buttons;
+    cfg.nDefaultButton = currentlyElevated ? kBtnScopeAllUsers : kBtnScopePerUser;
+    cfg.pfCallback = InstallScopeDialogCallback;
+    cfg.lpCallbackData = currentlyElevated ? 0 : 1;
+
+    int selectedButton = 0;
+    const HRESULT hr = TaskDialogIndirect(&cfg, &selectedButton, nullptr, nullptr);
+    if (FAILED(hr) || selectedButton == IDCANCEL)
+        return InstallScopeChoice::Cancel;
+    if (selectedButton == kBtnScopeAllUsers)
+        return InstallScopeChoice::AllUsers;
+    if (selectedButton == kBtnScopePerUser)
+        return InstallScopeChoice::PerUser;
+    return InstallScopeChoice::Cancel;
+}
+
+enum class ScopeResolveOutcome
+{
+    Proceed,
+    Done
+};
+
+inline ScopeResolveOutcome ResolveInstallScope(
+    HINSTANCE hInstance,
+    bool& outInstallAllUsers,
+    bool& outQuiet,
+    bool& outCurrentlyElevated,
+    int& outDoneExitCode)
+{
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&icc);
+
+    bool forceAllUsers = false;
+    bool forceCurrentUser = false;
+    outQuiet = false;
+
+    int argc = 0;
+    if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc))
+    {
+        for (int i = 1; i < argc; ++i)
+        {
+            if (_wcsicmp(argv[i], L"--allusers") == 0 || _wcsicmp(argv[i], L"/ALLUSERS") == 0)
+                forceAllUsers = true;
+            else if (_wcsicmp(argv[i], L"--currentuser") == 0 || _wcsicmp(argv[i], L"/CURRENTUSER") == 0)
+                forceCurrentUser = true;
+            else if (_wcsicmp(argv[i], L"/SILENT") == 0 || _wcsicmp(argv[i], L"/VERYSILENT") == 0 ||
+                     _wcsicmp(argv[i], L"/quiet") == 0 || _wcsicmp(argv[i], L"--quiet") == 0)
+                outQuiet = true;
+        }
+        LocalFree(argv);
+    }
+
+    if (!CheckHostArchitecture(outQuiet))
+    {
+        outDoneExitCode = 1;
+        return ScopeResolveOutcome::Done;
+    }
+
+    outCurrentlyElevated = IsProcessElevated();
+    const std::wstring adminDir = GetProgramFilesInstallDir();
+    const std::wstring userDir = GetPerUserInstallDir();
+
+    auto relaunchElevated = [&](const std::wstring& params) -> ScopeResolveOutcome {
+        const std::wstring selfPath = GetExecutablePath();
+        if (selfPath.empty())
+        {
+            outDoneExitCode = 1;
+            return ScopeResolveOutcome::Done;
+        }
+        DWORD elevExit = 1;
+        const bool ok = RunShellProcessWait(selfPath, params, true, elevExit);
+        outDoneExitCode = ok ? static_cast<int>(elevExit) : 1;
+        return ScopeResolveOutcome::Done;
+    };
+
+    outInstallAllUsers = false;
+    if (forceAllUsers)
+    {
+        if (!outCurrentlyElevated)
+            return relaunchElevated(outQuiet ? L"--allusers /quiet" : L"--allusers");
+        outInstallAllUsers = true;
+    }
+    else if (forceCurrentUser)
+    {
+        outInstallAllUsers = false;
+    }
+    else if (outQuiet)
+    {
+        outInstallAllUsers = outCurrentlyElevated;
+    }
+    else
+    {
+        const InstallScopeChoice mode = PromptInstallScope(hInstance, outCurrentlyElevated, userDir, adminDir);
+        if (mode == InstallScopeChoice::Cancel)
+        {
+            outDoneExitCode = 0;
+            return ScopeResolveOutcome::Done;
+        }
+        if (mode == InstallScopeChoice::AllUsers)
+        {
+            if (!outCurrentlyElevated)
+                return relaunchElevated(L"--allusers");
+            outInstallAllUsers = true;
+        }
+    }
+
+    return ScopeResolveOutcome::Proceed;
 }
 } // namespace crmsetup

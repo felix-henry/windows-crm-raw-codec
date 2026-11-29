@@ -162,6 +162,49 @@ if ($localCrm -and (Test-Path $probeExe)) {
             }
         }
         Write-Host "   Local .CRM --low-stack probe & thumbnail smoke tests OK ($($localCrm.Name))." -ForegroundColor Green
+
+        # Verify LightRaw (Quality=130) CRX RAW decode does not double-apply cam_mul (magenta cast)
+        $lightCrm = $null
+        foreach ($cand in (Get-ChildItem -Path (Join-Path $RepoRoot ".local\test_videos"), $RepoRoot -Filter "*.CRM" -File -ErrorAction SilentlyContinue)) {
+            $probeTxt = (& $probeExe $cand.FullName --maxframes 1) -join "`n"
+            if ($probeTxt -match "CRM LightRaw \(130\)") {
+                $lightCrm = $cand
+                break
+            }
+        }
+        if ($lightCrm) {
+            $tmpLightOut = Join-Path $env:TEMP "CRMLightBalance_$([Guid]::NewGuid().ToString('N')).png"
+            try {
+                & $probeExe $lightCrm.FullName --low-stack --half --out $tmpLightOut | Out-Null
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpLightOut)) {
+                    throw "crm_probe.exe --half failed on LightRaw clip $($lightCrm.Name)"
+                }
+                Add-Type -AssemblyName System.Drawing
+                $bmp = [System.Drawing.Bitmap]::new($tmpLightOut)
+                try {
+                    $sr = 0L; $sg = 0L; $sb = 0L; $cnt = 0L
+                    for ($y = 0; $y -lt $bmp.Height; $y += 16) {
+                        for ($x = 0; $x -lt $bmp.Width; $x += 16) {
+                            $px = $bmp.GetPixel($x, $y)
+                            $sr += $px.R; $sg += $px.G; $sb += $px.B; $cnt++
+                        }
+                    }
+                    if ($cnt -le 0 -or $sg -le 0) {
+                        throw "LightRaw sample $($lightCrm.Name) rendered blank/zero green channel."
+                    }
+                    $rg = [double]$sr / [double]$sg
+                    $bg = [double]$sb / [double]$sg
+                    if ($rg -gt 1.7 -and $bg -gt 1.7) {
+                        throw "LightRaw magenta double-WB regression on $($lightCrm.Name): R/G=$([Math]::Round($rg, 3)) B/G=$([Math]::Round($bg, 3))"
+                    }
+                    Write-Host ("   LightRaw color-balance regression check OK ({0}: R/G={1:F3}, B/G={2:F3})." -f $lightCrm.Name, $rg, $bg) -ForegroundColor Green
+                } finally {
+                    $bmp.Dispose()
+                }
+            } finally {
+                Remove-Item -Path $tmpLightOut -Force -ErrorAction SilentlyContinue
+            }
+        }
     } finally {
         Remove-Item -Path $tmpOut, $tmpThumbOut, $tmpShellThumbOut -Force -ErrorAction SilentlyContinue
     }

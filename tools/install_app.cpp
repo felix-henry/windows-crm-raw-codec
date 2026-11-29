@@ -12,29 +12,19 @@ std::wstring ResolveSourceDir(const std::wstring& exeDir)
 }
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
+    bool installAllUsers = false;
     bool quiet = false;
-    int argc = 0;
-    if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc))
-    {
-        for (int i = 1; i < argc; ++i)
-        {
-            if (_wcsicmp(argv[i], L"/quiet") == 0 || _wcsicmp(argv[i], L"--quiet") == 0 ||
-                _wcsicmp(argv[i], L"/SILENT") == 0 || _wcsicmp(argv[i], L"/VERYSILENT") == 0)
-            {
-                quiet = true;
-            }
-        }
-        LocalFree(argv);
-    }
-
-    if (!crmsetup::CheckHostArchitecture(quiet))
+    bool currentlyElevated = false;
+    int scopeExitCode = 0;
+    if (crmsetup::ResolveInstallScope(hInstance, installAllUsers, quiet, currentlyElevated, scopeExitCode) ==
+        crmsetup::ScopeResolveOutcome::Done)
     {
         CoUninitialize();
-        return 1;
+        return scopeExitCode;
     }
 
     const std::wstring exeDir = crmsetup::GetExecutableDir();
@@ -57,14 +47,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         return 1;
     }
 
-    const bool isAdmin = crmsetup::IsProcessElevated();
-    if (!crmsetup::EnsureVCRedistReady(!isAdmin, quiet))
+    if (!crmsetup::EnsureVCRedistReady(!currentlyElevated, quiet))
     {
         CoUninitialize();
         return 1;
     }
 
-    const std::wstring targetDir = isAdmin ? crmsetup::GetProgramFilesInstallDir() : crmsetup::GetPerUserInstallDir();
+    const std::wstring targetDir = installAllUsers ? crmsetup::GetProgramFilesInstallDir() : crmsetup::GetPerUserInstallDir();
     const int dirRes = crmsetup::EnsureDirRecursive(targetDir);
     if (dirRes != ERROR_SUCCESS && dirRes != ERROR_ALREADY_EXISTS && dirRes != ERROR_FILE_EXISTS)
     {
@@ -161,7 +150,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         }
     }
 
-    const bool done = crmsetup::FinalizeCodecInstall(targetDir, isAdmin, quiet, totalBytes);
+    const bool done = crmsetup::FinalizeCodecInstall(targetDir, installAllUsers, quiet, totalBytes);
     CoUninitialize();
     return done ? 0 : 1;
 }

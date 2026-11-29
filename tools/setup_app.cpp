@@ -1,7 +1,4 @@
-#pragma comment(linker,"\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
-
 #include "InstallCore.h"
-#include <commctrl.h>
 #include <compressapi.h>
 #include <cstdio>
 #include <cstring>
@@ -33,10 +30,6 @@ void ReportQuietError(const std::wstring& msg)
     }
 }
 
-inline constexpr int kBtnPerUser = 101;
-inline constexpr int kBtnAllUsers = 102;
-inline constexpr int kBtnElevationNeededId = kBtnAllUsers;
-
 uint32_t ReadU32(const BYTE* p)
 {
     uint32_t v = 0;
@@ -49,74 +42,6 @@ uint64_t ReadU64(const BYTE* p)
     uint64_t v = 0;
     std::memcpy(&v, p, sizeof(v));
     return v;
-}
-
-HRESULT CALLBACK ModeDialogCallback(HWND hwnd, UINT msg, WPARAM, LPARAM, LONG_PTR lpRefData)
-{
-    if (msg == TDN_CREATED && lpRefData == 1)
-        SendMessageW(hwnd, TDM_SET_BUTTON_ELEVATION_REQUIRED_STATE, kBtnElevationNeededId, TRUE);
-    return S_OK;
-}
-
-enum class InstallModeChoice
-{
-    Cancel,
-    PerUser,
-    AllUsers
-};
-
-InstallModeChoice PromptInstallMode(HINSTANCE hInstance, bool currentlyElevated, const std::wstring& userDir, const std::wstring& adminDir)
-{
-    const std::wstring title = std::wstring(crmsetup::kAppTitle) + L" v" + CRM_VER_STR_W + L" – Setup";
-    const std::wstring perUserText = std::wstring(crmsetup::L(
-        L"Install for me only (no administrator rights)\n",
-        L"Nur für mich installieren (ohne Administratorrechte)\n")) + userDir;
-    const std::wstring allUsersText = std::wstring(crmsetup::L(
-        L"Install for all users (administrator)\n",
-        L"Für alle Benutzer installieren (Administratorrechte)\n")) + adminDir;
-
-    TASKDIALOG_BUTTON buttons[2]{};
-    if (currentlyElevated)
-    {
-        buttons[0] = {kBtnAllUsers, allUsersText.c_str()};
-        buttons[1] = {kBtnPerUser, perUserText.c_str()};
-    }
-    else
-    {
-        buttons[0] = {kBtnPerUser, perUserText.c_str()};
-        buttons[1] = {kBtnAllUsers, allUsersText.c_str()};
-    }
-
-    TASKDIALOGCONFIG cfg{};
-    cfg.cbSize = sizeof(cfg);
-    cfg.hInstance = hInstance;
-    cfg.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
-    cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-    cfg.pszWindowTitle = title.c_str();
-    cfg.pszMainIcon = MAKEINTRESOURCEW(1);
-    cfg.pszMainInstruction = crmsetup::L(
-        L"Install Canon CRM Cinema RAW Light Codec",
-        L"Canon CRM Cinema RAW Light Codec installieren");
-    cfg.pszContent = crmsetup::L(
-        L"Renders .CRM Cinema RAW Light thumbnails in Windows Explorer (including automatic CLog2/CLog3/PQ RAW previews) "
-        L"without colliding with .CR3 still photo codecs. Existing installations in the chosen folder are updated automatically.",
-        L"Erzeugt .CRM-Cinema-RAW-Light-Thumbnails im Windows Explorer (inkl. automatischer CLog2-/CLog3-/PQ-RAW-Vorschauen) "
-        L"ohne Konflikt mit .CR3-Foto-Codecs. Bestehende Installationen im gewählten Ordner werden automatisch aktualisiert.");
-    cfg.cButtons = 2;
-    cfg.pButtons = buttons;
-    cfg.nDefaultButton = currentlyElevated ? kBtnAllUsers : kBtnPerUser;
-    cfg.pfCallback = ModeDialogCallback;
-    cfg.lpCallbackData = currentlyElevated ? 0 : 1;
-
-    int selectedButton = 0;
-    const HRESULT hr = TaskDialogIndirect(&cfg, &selectedButton, nullptr, nullptr);
-    if (FAILED(hr) || selectedButton == IDCANCEL)
-        return InstallModeChoice::Cancel;
-    if (selectedButton == kBtnAllUsers)
-        return InstallModeChoice::AllUsers;
-    if (selectedButton == kBtnPerUser)
-        return InstallModeChoice::PerUser;
-    return InstallModeChoice::Cancel;
 }
 
 bool IsSafeRelativePayloadPath(const std::wstring& relPath)
@@ -265,94 +190,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
-    InitCommonControlsEx(&icc);
-
-    bool forceAllUsers = false;
-    bool forceCurrentUser = false;
+    bool installAllUsers = false;
     bool quiet = false;
-
-    int argc = 0;
-    if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc))
+    bool currentlyElevated = false;
+    int scopeExitCode = 0;
+    if (crmsetup::ResolveInstallScope(hInstance, installAllUsers, quiet, currentlyElevated, scopeExitCode) ==
+        crmsetup::ScopeResolveOutcome::Done)
     {
-        for (int i = 1; i < argc; ++i)
-        {
-            if (_wcsicmp(argv[i], L"--allusers") == 0 || _wcsicmp(argv[i], L"/ALLUSERS") == 0)
-                forceAllUsers = true;
-            else if (_wcsicmp(argv[i], L"--currentuser") == 0 || _wcsicmp(argv[i], L"/CURRENTUSER") == 0)
-                forceCurrentUser = true;
-            else if (_wcsicmp(argv[i], L"/SILENT") == 0 || _wcsicmp(argv[i], L"/VERYSILENT") == 0 ||
-                     _wcsicmp(argv[i], L"/quiet") == 0 || _wcsicmp(argv[i], L"--quiet") == 0)
-                quiet = true;
-        }
-        LocalFree(argv);
-    }
-
-    if (!crmsetup::CheckHostArchitecture(quiet))
-    {
+        if (quiet && scopeExitCode != 0)
+            ReportQuietError(L"Installation scope or architecture check failed.");
         CoUninitialize();
-        return 1;
+        return scopeExitCode;
     }
 
-    const bool currentlyElevated = crmsetup::IsProcessElevated();
     const std::wstring adminDir = crmsetup::GetProgramFilesInstallDir();
     const std::wstring userDir = crmsetup::GetPerUserInstallDir();
-
-    bool installAllUsers = false;
-    if (forceAllUsers)
-    {
-        if (!currentlyElevated)
-        {
-            const std::wstring selfPath = crmsetup::GetExecutablePath();
-            if (selfPath.empty())
-            {
-                CoUninitialize();
-                return 1;
-            }
-            std::wstring params = L"--allusers";
-            if (quiet)
-                params += L" /quiet";
-            DWORD elevExit = 1;
-            const bool ok = crmsetup::RunShellProcessWait(selfPath, params, true, elevExit);
-            CoUninitialize();
-            return ok ? static_cast<int>(elevExit) : 1;
-        }
-        installAllUsers = true;
-    }
-    else if (forceCurrentUser)
-    {
-        installAllUsers = false;
-    }
-    else if (quiet)
-    {
-        installAllUsers = currentlyElevated;
-    }
-    else
-    {
-        const InstallModeChoice mode = PromptInstallMode(hInstance, currentlyElevated, userDir, adminDir);
-        if (mode == InstallModeChoice::Cancel)
-        {
-            CoUninitialize();
-            return 0;
-        }
-        if (mode == InstallModeChoice::AllUsers)
-        {
-            if (!currentlyElevated)
-            {
-                const std::wstring selfPath = crmsetup::GetExecutablePath();
-                if (selfPath.empty())
-                {
-                    CoUninitialize();
-                    return 1;
-                }
-                DWORD elevExit = 1;
-                const bool ok = crmsetup::RunShellProcessWait(selfPath, L"--allusers", true, elevExit);
-                CoUninitialize();
-                return ok ? static_cast<int>(elevExit) : 1;
-            }
-            installAllUsers = true;
-        }
-    }
 
     if (!crmsetup::EnsureVCRedistReady(!currentlyElevated, quiet))
     {

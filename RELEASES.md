@@ -3,6 +3,14 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v0.1.1
+
+Maintenance pre-release fixing `CRM LightRaw` (`LT`) color rendering for Log/HDR thumbnails and unifying the portable ZIP installer UX with `Setup.exe`.
+
+### 🔧 What Changed
+- **Fixed Magenta Tint on `CRM LightRaw` Log/HDR Clips:** Resolved double white-balance multiplication during `LibRaw` CRX RAW decoding so `CRM LightRaw` + `CLog2`, `CLog3`, and `PQ` thumbnails render with accurate, natural colors matching `StandardRaw`.
+- **Same Install Scope Prompt in Portable `Install.exe`:** Running `Install.exe` from the portable ZIP now asks whether to **Install for me only** or **Install for all users** (with automatic UAC elevation), matching standalone `Setup.exe`.
+
 ## v0.1.0
 
 Initial pre-release: native Windows 10 & 11 Explorer thumbnails, diagnostics CLI, and standalone installer for Canon `.CRM` (Cinema RAW Light) clips across 4K–8K cameras.

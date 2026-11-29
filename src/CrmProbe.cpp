@@ -686,6 +686,17 @@ HRESULT ProbeAndDecodeCrmStream(
         return E_FAIL;
     }
 
+    // Canon CRM LightRaw (Quality == 130) bakes in-camera white balance into CRX YCbCr data;
+    // re-applying cam_mul in dcraw_process() would double-apply WB and cause a magenta cast.
+    if (canon.Quality == 130 &&
+        (processor->imgdata.color.as_shot_wb_applied & LIBRAW_ASWB_APPLIED) == 0)
+    {
+        params.use_camera_wb = 0;
+        params.use_auto_wb = 0;
+        for (float& m : params.user_mul)
+            m = 1.0f;
+    }
+
     QueryPerformanceCounter(&t0);
     outReport.librawProcessRc = processor->dcraw_process();
     QueryPerformanceCounter(&t1);

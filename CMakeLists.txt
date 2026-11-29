@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CRMCodec VERSION 0.1.0 LANGUAGES CXX RC)
+project(CRMCodec VERSION 0.1.1 LANGUAGES CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "CRMCodec only supports Windows.")
@@ -290,7 +290,7 @@ foreach(_app IN ITEMS Install Uninstall)
         advapi32
     )
     if(_app STREQUAL "Install")
-        target_link_libraries(${_app} PRIVATE urlmon)
+        target_link_libraries(${_app} PRIVATE urlmon comctl32)
     endif()
 endforeach()
 
