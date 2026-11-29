@@ -41,6 +41,8 @@ Designed generically across all **Canon `.CRM` (Cinema RAW Light — HQ / ST / L
 <div align="center">
 
 [![Website](https://img.shields.io/badge/Website-felixhenry.de-111827?style=for-the-badge&labelColor=1f2937&color=0284c7)](https://felixhenry.de)
+[![Latest Release](https://img.shields.io/badge/Download-Latest%20Release-16a34a?style=for-the-badge)](https://github.com/felix-henry/windows-crm-raw-codec/releases/latest)
+[![Wiki](https://img.shields.io/badge/Docs-Wiki-6366f1?style=for-the-badge)](https://github.com/felix-henry/windows-crm-raw-codec/wiki)
 
 **Built for Canon Cinema EOS creators on Windows 10 / 11** · **[felixhenry.de](https://felixhenry.de)**
 
