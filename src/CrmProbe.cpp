@@ -10,6 +10,29 @@
 
 namespace
 {
+constexpr uint32_t kMaxDecodedDim = 32768u;
+
+bool AllocateBGR24(uint32_t width, uint32_t height, bool fromEmbeddedThumb, CrmImageBGR24& outImage)
+{
+    if (width == 0 || height == 0 || width > kMaxDecodedDim || height > kMaxDecodedDim)
+        return false;
+
+    const uint64_t stride64 = static_cast<uint64_t>(width) * 3ULL;
+    const uint64_t totalBytes = stride64 * static_cast<uint64_t>(height);
+    if (stride64 > (std::numeric_limits<uint32_t>::max)() ||
+        totalBytes > (std::numeric_limits<size_t>::max)())
+    {
+        return false;
+    }
+
+    outImage.width = width;
+    outImage.height = height;
+    outImage.stride = static_cast<uint32_t>(stride64);
+    outImage.fromEmbeddedThumb = fromEmbeddedThumb;
+    outImage.pixels.resize(static_cast<size_t>(totalBytes));
+    return true;
+}
+
 uint32_t ReadBE32(const uint8_t* p)
 {
     return (static_cast<uint32_t>(p[0]) << 24) |
@@ -363,13 +386,8 @@ bool DecodeJpegThumbToBGR24(const uint8_t* data, size_t size, int fallbackFlip, 
                             }
 
                             UINT w = 0, h = 0;
-                            if (SUCCEEDED(source->GetSize(&w, &h)) && w > 0 && h > 0)
+                            if (SUCCEEDED(source->GetSize(&w, &h)) && AllocateBGR24(w, h, true, outImage))
                             {
-                                outImage.width = w;
-                                outImage.height = h;
-                                outImage.stride = w * 3u;
-                                outImage.fromEmbeddedThumb = true;
-                                outImage.pixels.resize(static_cast<size_t>(outImage.stride) * h);
                                 ok = SUCCEEDED(source->CopyPixels(
                                     nullptr, outImage.stride, static_cast<UINT>(outImage.pixels.size()), outImage.pixels.data()));
                             }
@@ -459,11 +477,8 @@ bool CopyMemImageToBGR24(const libraw_processed_image_t& img, CrmImageBGR24& out
 
     const uint32_t w = img.width;
     const uint32_t h = img.height;
-    outImage.width = w;
-    outImage.height = h;
-    outImage.stride = w * 3u;
-    outImage.fromEmbeddedThumb = false;
-    outImage.pixels.resize(static_cast<size_t>(outImage.stride) * h);
+    if (!AllocateBGR24(w, h, false, outImage))
+        return false;
 
     if (img.colors == 1)
     {
@@ -557,7 +572,10 @@ HRESULT ProbeAndDecodeCrmStream(
 
     auto& rp = processor->imgdata.rawparams;
     rp.options |= LIBRAW_RAWOPTIONS_CR3_DYNAMIC_FRAME_LIMIT;
-    rp.cr3_maxframes = (opts.maxFrames > 0) ? (std::max)(opts.maxFrames, opts.frameIndex + 1) : 0;
+    const uint32_t minFrameCap = (opts.frameIndex < (std::numeric_limits<uint32_t>::max)())
+                                     ? (opts.frameIndex + 1u)
+                                     : opts.frameIndex;
+    rp.cr3_maxframes = (opts.maxFrames > 0) ? (std::max)(opts.maxFrames, minFrameCap) : 0;
     rp.shot_select = opts.frameIndex;
 
     auto& params = processor->imgdata.params;
@@ -691,11 +709,11 @@ HRESULT ProbeAndDecodeCrmStream(
 
     if (outColors == 3)
     {
-        outImage->width = static_cast<uint32_t>(outW);
-        outImage->height = static_cast<uint32_t>(outH);
-        outImage->stride = outImage->width * 3u;
-        outImage->fromEmbeddedThumb = false;
-        outImage->pixels.resize(static_cast<size_t>(outImage->stride) * outImage->height);
+        if (!AllocateBGR24(static_cast<uint32_t>(outW), static_cast<uint32_t>(outH), false, *outImage))
+        {
+            processor->recycle();
+            return E_FAIL;
+        }
 
         const int copyRc = processor->copy_mem_image(outImage->pixels.data(), static_cast<int>(outImage->stride), 1 /* BGR */);
         processor->recycle();

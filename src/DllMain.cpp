@@ -57,14 +57,15 @@ bool EnsureLibRawLoaded()
     const std::wstring dir = GetCurrentModuleDir();
     if (!dir.empty())
     {
+        constexpr DWORD kSafeLoadFlags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
         if (!g_vcompHandle)
         {
             const std::wstring vcompPath = dir + L"vcomp140.dll";
-            g_vcompHandle = LoadLibraryExW(vcompPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+            g_vcompHandle = LoadLibraryExW(vcompPath.c_str(), nullptr, kSafeLoadFlags);
         }
 
         const std::wstring librawPath = dir + L"libraw.dll";
-        HMODULE mod = LoadLibraryExW(librawPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        HMODULE mod = LoadLibraryExW(librawPath.c_str(), nullptr, kSafeLoadFlags);
         if (mod)
         {
             g_librawHandle.store(mod, std::memory_order_release);
@@ -72,12 +73,6 @@ bool EnsureLibRawLoaded()
         }
     }
 
-    HMODULE fallback = LoadLibraryW(L"libraw.dll");
-    if (fallback)
-    {
-        g_librawHandle.store(fallback, std::memory_order_release);
-        return true;
-    }
     return false;
 }
 

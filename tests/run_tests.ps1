@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
     Runs automated verification for CRM Codec: PowerShell syntax check, RELEASES.md validation,
-    binary stack-frame audit (< 4096 bytes / zero __chkstk), package checksums, and probe/decoder smoke tests.
+    binary stack-frame audit (< 4096 bytes / zero __chkstk), package checksums, probe/decoder smoke tests,
+    and optional live Setup/Upgrade/Lock-Swap/Uninstall E2E tests.
 .PARAMETER Arch
     Target architecture (auto, x64, arm64).
 .PARAMETER IncludeInstallTests
@@ -31,7 +32,7 @@ if ($Arch -eq "auto") {
     }
 }
 
-Write-Host "=== [1/3] PowerShell script AST & RELEASES.md checks ===" -ForegroundColor Cyan
+Write-Host "=== [1/4] PowerShell script AST & RELEASES.md checks ===" -ForegroundColor Cyan
 foreach ($dir in @((Join-Path $RepoRoot "scripts"), (Join-Path $RepoRoot "tests"))) {
     if (-not (Test-Path $dir)) { continue }
     Get-ChildItem -Path $dir -Filter "*.ps1" | ForEach-Object {
@@ -46,7 +47,7 @@ foreach ($dir in @((Join-Path $RepoRoot "scripts"), (Join-Path $RepoRoot "tests"
 & (Join-Path $PSScriptRoot "test_releases.ps1")
 
 if (-not (Test-Path $CmakePath)) {
-    Write-Host "=== [2/3] Binary stack-frame & decoder checks skipped (pre-build scaffolding) ===" -ForegroundColor Gray
+    Write-Host "=== [2/4] Binary stack-frame & decoder checks skipped (pre-build scaffolding) ===" -ForegroundColor Gray
     Write-Host "`nAll scaffolding test checks passed!" -ForegroundColor Green
     return
 }
@@ -57,10 +58,11 @@ if ($cmakeTxt -match "project\s*\(\s*CRM\w*\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)
     $appVersion = $Matches[1]
 }
 
-Write-Host "=== [2/3] Stack-frame & binary audit ===" -ForegroundColor Cyan
+Write-Host "=== [2/4] Stack-frame & binary audit ===" -ForegroundColor Cyan
 $probeExe = Join-Path $BuildBin "crm_probe.exe"
-$codecDll = Get-ChildItem -Path $BuildBin -Filter "CRM*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-if (-not $codecDll -and -not (Test-Path $probeExe)) {
+$testThumbExe = Join-Path $BuildBin "test_thumb.exe"
+$codecDll = Join-Path $BuildBin "CRMThumbnailProvider.dll"
+if (-not (Test-Path $codecDll) -and -not (Test-Path $probeExe)) {
     throw "Build outputs missing under $BuildBin. Run scripts\build.ps1 first."
 }
 
@@ -98,22 +100,25 @@ function Invoke-StackFrameAudit([string]$BinaryPath) {
     }
 }
 
-if (Test-Path $probeExe) {
-    Invoke-StackFrameAudit $probeExe
-}
-
-if ($codecDll) {
-    $dllVer = (Get-Item $codecDll).VersionInfo.FileVersion.Split(' ')[0]
-    if (-not $dllVer.StartsWith("$appVersion.")) {
-        throw "$(Split-Path -Leaf $codecDll) FileVersion mismatch: expected $appVersion.*, got $dllVer"
+foreach ($bin in @($probeExe, $testThumbExe, $codecDll, (Join-Path $BuildBin "Install.exe"), (Join-Path $BuildBin "Uninstall.exe"), (Join-Path $BuildBin "Setup.exe"))) {
+    if (Test-Path $bin) {
+        if ($bin.EndsWith(".dll")) {
+            $dllVer = (Get-Item $bin).VersionInfo.FileVersion.Split(' ')[0]
+            if (-not $dllVer.StartsWith("$appVersion.")) {
+                throw "$(Split-Path -Leaf $bin) FileVersion mismatch: expected $appVersion.*, got $dllVer"
+            }
+            Write-Host "   $(Split-Path -Leaf $bin) FileVersion: $dllVer" -ForegroundColor Green
+        }
+        Invoke-StackFrameAudit $bin
     }
-    Write-Host "   $(Split-Path -Leaf $codecDll) FileVersion: $dllVer" -ForegroundColor Green
-    Invoke-StackFrameAudit $codecDll
 }
 
-Write-Host "=== [3/3] Local .CRM probe/thumbnail smoke & package checks ===" -ForegroundColor Cyan
+Write-Host "=== [3/4] Contract, corrupt-stream, local .CRM 256 KB low-stack & package checks ===" -ForegroundColor Cyan
+if ((Test-Path $codecDll) -and (Test-Path $testThumbExe)) {
+    & $testThumbExe --contract $codecDll
+    if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe --contract failed with exit code $LASTEXITCODE" }
+}
 $localCrm = Get-ChildItem -Path (Join-Path $RepoRoot ".local\test_videos"), $RepoRoot -Filter "*.CRM" -File -ErrorAction SilentlyContinue | Select-Object -First 1
-$testThumbExe = Join-Path $BuildBin "test_thumb.exe"
 if ($localCrm -and (Test-Path $probeExe)) {
     $tmpOut = Join-Path $env:TEMP "CRMProbeSmoke_$([Guid]::NewGuid().ToString('N')).png"
     $tmpThumbOut = Join-Path $env:TEMP "CRMThumbSmoke_$([Guid]::NewGuid().ToString('N')).png"
@@ -131,11 +136,29 @@ if ($localCrm -and (Test-Path $probeExe)) {
             throw "crm_probe.exe --thumb did not produce a valid PNG output."
         }
 
-        if ($codecDll -and (Test-Path $testThumbExe)) {
+        if ((Test-Path $codecDll) -and (Test-Path $testThumbExe)) {
             & $testThumbExe $localCrm.FullName $tmpShellThumbOut --cx 256 --low-stack --threads 4 --dll $codecDll
-            if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+            if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe (auto mode) failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
             if (-not (Test-Path $tmpShellThumbOut) -or (Get-Item $tmpShellThumbOut).Length -le 0) {
                 throw "test_thumb.exe did not produce a valid PNG output."
+            }
+
+            # Also verify forced LibRaw CRX RAW path concurrently on 4 x 256 KB Explorer worker stacks
+            $hkcuTuningTmp = "HKCU:\SOFTWARE\CRMCodec"
+            $hadTuningKey = Test-Path $hkcuTuningTmp
+            $prevModeVal = if ($hadTuningKey) { (Get-ItemProperty -Path $hkcuTuningTmp -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode } else { $null }
+            try {
+                New-Item -Path $hkcuTuningTmp -Force | Out-Null
+                New-ItemProperty -Path $hkcuTuningTmp -Name "ThumbnailMode" -PropertyType DWord -Value 1 -Force | Out-Null
+                & $testThumbExe $localCrm.FullName $tmpShellThumbOut --cx 256 --low-stack --threads 4 --dll $codecDll
+                if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe (4x256KB forced RAW) failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+            } finally {
+                if ($hadTuningKey) {
+                    if ($null -ne $prevModeVal) { Set-ItemProperty -Path $hkcuTuningTmp -Name "ThumbnailMode" -Value $prevModeVal -Force }
+                    else { Remove-ItemProperty -Path $hkcuTuningTmp -Name "ThumbnailMode" -ErrorAction SilentlyContinue }
+                } else {
+                    Remove-Item -Path $hkcuTuningTmp -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
         }
         Write-Host "   Local .CRM --low-stack probe & thumbnail smoke tests OK ($($localCrm.Name))." -ForegroundColor Green
@@ -148,6 +171,7 @@ if ($localCrm -and (Test-Path $probeExe)) {
 
 if (Test-Path $DistDir) {
     $sumsPath = Join-Path $DistDir "SHA256SUMS.txt"
+    $zipPath = Join-Path $DistDir "CRMCodec-$Arch-portable.zip"
     if (Test-Path $sumsPath) {
         Get-Content -Path $sumsPath | ForEach-Object {
             if ($_ -match "^([0-9a-fA-F]{64})\s+\*?(.+)$") {
@@ -160,6 +184,181 @@ if (Test-Path $DistDir) {
         }
         Write-Host "   SHA256SUMS.txt verified." -ForegroundColor Green
     }
+    if (Test-Path $zipPath) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            $entryNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($e in $zip.Entries) {
+                if ($e.FullName.Contains("\")) {
+                    throw "Portable ZIP entry contains backslash instead of forward slash: $($e.FullName)"
+                }
+                if ($e.Length -le 0) {
+                    throw "Portable ZIP entry is empty: $($e.FullName)"
+                }
+                $s = $e.Open()
+                $s.Dispose()
+                [void]$entryNames.Add($e.FullName)
+            }
+            foreach ($req in @("CRMThumbnailProvider.dll", "libraw.dll", "Install.exe", "Uninstall.exe", "crm_probe.exe", "test_thumb.exe", "LICENSE", "THIRD_PARTY_NOTICES.md", "scripts/install.ps1", "scripts/uninstall.ps1", "scripts/update.ps1")) {
+                if (-not $entryNames.Contains($req)) {
+                    throw "Portable ZIP missing required entry: $req"
+                }
+            }
+        } finally {
+            $zip.Dispose()
+        }
+        Write-Host "   Portable ZIP entries & slash layout verified ($zipPath)." -ForegroundColor Green
+    }
+}
+
+if ($IncludeInstallTests) {
+    Write-Host "=== [4/4] End-to-End Setup / Shell / Lock-Safe Upgrade / Uninstall tests ===" -ForegroundColor Cyan
+    $setupExe = Join-Path $DistDir "CRMCodec-Setup-$Arch-v$appVersion.exe"
+    if (-not (Test-Path $setupExe)) {
+        throw "Setup installer not found at $setupExe. Run scripts\build.ps1 -Package first."
+    }
+
+    $clsidGuid = "{8B7C4E12-9F3A-4D65-A82C-19E4B07D3F21}"
+    $shellExGuid = "{E357FCCD-A995-4576-B01F-234630154E96}"
+    $tmpE2eDir = Join-Path $env:TEMP "CRME2E_$([Guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Force $tmpE2eDir | Out-Null
+
+    function Assert-RegisteredShellWorks([string]$ScopeLabel, [string]$HivePrefix, [string]$ExpectedDir) {
+        $inproc = "$HivePrefix\SOFTWARE\Classes\CLSID\$clsidGuid\InprocServer32"
+        $extShellEx = "$HivePrefix\SOFTWARE\Classes\.crm\ShellEx\$shellExGuid"
+        $assocShellEx = "$HivePrefix\SOFTWARE\Classes\SystemFileAssociations\.crm\ShellEx\$shellExGuid"
+        $uninst = "$HivePrefix\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CRMCodec"
+        foreach ($rk in @($inproc, $extShellEx, $assocShellEx, $uninst)) {
+            if (-not (Test-Path $rk)) {
+                throw "[$ScopeLabel] Missing expected registry key: $rk"
+            }
+        }
+        $regDll = (Get-ItemProperty -Path $inproc -ErrorAction Stop)."(default)"
+        $expectedDll = Join-Path $ExpectedDir "CRMThumbnailProvider.dll"
+        if ([System.IO.Path]::GetFullPath($regDll) -ine [System.IO.Path]::GetFullPath($expectedDll)) {
+            throw "[$ScopeLabel] InprocServer32 mismatch: expected $expectedDll, got $regDll"
+        }
+
+        if ($localCrm -and (Test-Path $testThumbExe)) {
+            $shellOut = Join-Path $tmpE2eDir "shell_$($ScopeLabel).png"
+            $outLines = & $testThumbExe $localCrm.FullName $shellOut --cx 256 --low-stack 2>&1
+            $ec = $LASTEXITCODE
+            $outLines | ForEach-Object { Write-Host "   [$ScopeLabel] $_" }
+            if ($ec -ne 0) { throw "[$ScopeLabel] Live Windows Shell test_thumb failed with exit code $ec" }
+            if (-not ($outLines -join "`n").Contains("mode=Windows Shell")) {
+                throw "[$ScopeLabel] test_thumb did not report Windows Shell mode!"
+            }
+            if (-not (Test-Path $shellOut) -or (Get-Item $shellOut).Length -le 0) {
+                throw "[$ScopeLabel] Live Windows Shell test did not produce PNG output."
+            }
+        } else {
+            # Verify HKCR COM activation directly even when no private .CRM file is present (e.g. CI runners).
+            $comLines = & $testThumbExe --com-check 2>&1
+            $ec = $LASTEXITCODE
+            $comLines | ForEach-Object { Write-Host "   [$ScopeLabel] $_" }
+            if ($ec -ne 0) { throw "[$ScopeLabel] test_thumb.exe --com-check failed with exit code $ec" }
+        }
+    }
+
+    try {
+        $userDir = Join-Path $env:LOCALAPPDATA "Programs\CRMCodec"
+        $userUninstall = Join-Path $userDir "Uninstall.exe"
+        $hkcuClsid = "HKCU:\SOFTWARE\Classes\CLSID\$clsidGuid"
+        $hkcuTuning = "HKCU:\SOFTWARE\CRMCodec"
+
+        # 4A. Per-User Setup install + Live Shell / COM verification
+        $p = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet" -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet failed with $($p.ExitCode)" }
+        Assert-RegisteredShellWorks "PerUser" "HKCU:" $userDir
+
+        # 4B. Per-User HKCU Registry Tuning (ThumbnailMode=2) verification
+        $hadTuning = Test-Path $hkcuTuning
+        $oldThumbMode = $null
+        if ($hadTuning) {
+            $oldThumbMode = (Get-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode
+        }
+        try {
+            New-Item -Path $hkcuTuning -Force | Out-Null
+            New-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -PropertyType DWord -Value 2 -Force | Out-Null
+            Assert-RegisteredShellWorks "PerUser-Tuning" "HKCU:" $userDir
+        } finally {
+            if ($hadTuning) {
+                if ($null -ne $oldThumbMode) {
+                    Set-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -Value $oldThumbMode -Force
+                } else {
+                    Remove-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -ErrorAction SilentlyContinue
+                }
+            } else {
+                Remove-Item -Path $hkcuTuning -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        # 4C. Lock-safe in-place Setup upgrade & update.ps1 while CRMThumbnailProvider.dll is loaded
+        foreach ($stale in @("obsolete_file.txt", "scripts\obsolete_script.ps1")) {
+            New-Item -ItemType File -Path (Join-Path $userDir $stale) -Force | Out-Null
+        }
+        $dllToLock = Join-Path $userDir "CRMThumbnailProvider.dll"
+        $lockScript = "Add-Type -MemberDefinition '[DllImport(`"kernel32.dll`", CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibraryW(string p);' -Name K32 -Namespace LockTest; [void][LockTest.K32]::LoadLibraryW('$($dllToLock.Replace("'", "''"))'); Start-Sleep -Seconds 8"
+        $lockEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($lockScript))
+        $lockHolder = Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -EncodedCommand $lockEnc" -PassThru -WindowStyle Hidden
+        Start-Sleep -Milliseconds 1000
+        try {
+            $pUp = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet" -Wait -PassThru
+            if ($pUp.ExitCode -ne 0) { throw "Locked-DLL in-place Setup upgrade failed with $($pUp.ExitCode)" }
+            foreach ($stale in @("obsolete_file.txt", "scripts\obsolete_script.ps1")) {
+                if (Test-Path (Join-Path $userDir $stale)) { throw "Setup upgrade left obsolete file behind: $stale" }
+            }
+            New-Item -ItemType File -Path (Join-Path $userDir "obsolete_update.txt") -Force | Out-Null
+            & (Join-Path $RepoRoot "scripts\update.ps1") -SourceDir $BuildBin -Force
+            if ($LASTEXITCODE -ne 0) { throw "update.ps1 in-place per-user update failed" }
+            if (Test-Path (Join-Path $userDir "obsolete_update.txt")) { throw "update.ps1 left obsolete file behind" }
+        } finally {
+            if ($lockHolder -and -not $lockHolder.HasExited) {
+                $lockHolder.WaitForExit(10000) | Out-Null
+            }
+        }
+
+        # 4D. Uninstall.exe /quiet verification
+        if (-not (Test-Path $userUninstall)) { throw "Missing $userUninstall" }
+        $pUn = Start-Process -FilePath $userUninstall -ArgumentList "/quiet" -Wait -PassThru
+        if ($pUn.ExitCode -ne 0) { throw "Per-user Uninstall.exe /quiet failed with $($pUn.ExitCode)" }
+        if ((Test-Path $hkcuClsid) -or (Test-Path (Join-Path $userDir "CRMThumbnailProvider.dll")) -or (Test-Path (Join-Path $userDir "libraw.dll"))) {
+            throw "Per-user uninstall left codec artifacts behind (hkcu=$(Test-Path $hkcuClsid), dll=$(Test-Path (Join-Path $userDir 'CRMThumbnailProvider.dll')))"
+        }
+        Write-Host "   Per-User Setup + Shell/COM + Tuning + Lock-Safe Swap + Uninstall: OK" -ForegroundColor Green
+
+        # 4E. Machine-Wide Setup install + shadowing HKCU cleanup (if elevated, e.g. CI runners)
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+        if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            New-Item -Path "$hkcuClsid\InprocServer32" -Force | Out-Null
+            Set-ItemProperty -Path "$hkcuClsid\InprocServer32" -Name "(default)" -Value "C:\NonExistent\OldCodec.dll"
+
+            $pSys = Start-Process -FilePath $setupExe -ArgumentList "/ALLUSERS /quiet" -Wait -PassThru
+            if ($pSys.ExitCode -ne 0) { throw "Setup.exe /ALLUSERS /quiet failed with $($pSys.ExitCode)" }
+            if (Test-Path $hkcuClsid) {
+                throw "System-wide Setup did not clean up shadowing HKCU CLSID registration!"
+            }
+            $sysDir = Join-Path $env:ProgramFiles "CRMCodec"
+            Assert-RegisteredShellWorks "MachineWide" "HKLM:" $sysDir
+
+            $sysUn = Join-Path $sysDir "Uninstall.exe"
+            $pSysUn = Start-Process -FilePath $sysUn -ArgumentList "/quiet" -Wait -PassThru
+            if ($pSysUn.ExitCode -ne 0) { throw "Machine-wide Uninstall.exe /quiet failed with $($pSysUn.ExitCode)" }
+            $hklmClsid = "HKLM:\SOFTWARE\Classes\CLSID\$clsidGuid"
+            if ((Test-Path $hklmClsid) -or (Test-Path (Join-Path $sysDir "CRMThumbnailProvider.dll")) -or (Test-Path (Join-Path $sysDir "libraw.dll"))) {
+                throw "Machine-wide uninstall left codec artifacts behind!"
+            }
+            Write-Host "   Machine-Wide Setup + Shadowing HKCU Cleanup + Uninstall: OK" -ForegroundColor Green
+        } else {
+            Write-Host "   Machine-Wide E2E test skipped (not running elevated)." -ForegroundColor Gray
+        }
+    } finally {
+        Remove-Item -Path $tmpE2eDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+} else {
+    Write-Host "=== [4/4] Live Install/Uninstall E2E tests skipped (pass -IncludeInstallTests to run) ===" -ForegroundColor Gray
 }
 
 Write-Host "`nAll requested test checks passed!" -ForegroundColor Green

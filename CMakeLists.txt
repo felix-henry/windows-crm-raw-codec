@@ -20,6 +20,8 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(CRM_STATIC_CRT_TOOLS "Link CLI and installer tools statically against MSVC CRT" ON)
+
 set(LIBRAW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/LibRaw" CACHE PATH "Path to LibRaw source/build directory")
 set(LIBRAW_INCLUDE_DIR "${LIBRAW_ROOT}")
 set(LIBRAW_IMPORT_LIB "${LIBRAW_ROOT}/lib/libraw.lib")
@@ -143,6 +145,7 @@ endif()
 # ----------------------------------------------------------------------------
 add_executable(crm_probe
     tools/crm_probe.cpp
+    tools/Tools.rc
     src/CrmProbe.cpp
     src/CrmProbe.h
     src/StreamDatastream.cpp
@@ -156,6 +159,11 @@ set_target_properties(crm_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+if(CRM_STATIC_CRT_TOOLS)
+    set_property(TARGET crm_probe PROPERTY
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 target_compile_definitions(crm_probe PRIVATE
     UNICODE
     _UNICODE
@@ -164,6 +172,9 @@ target_compile_definitions(crm_probe PRIVATE
     CRM_VER_MAJOR=${PROJECT_VERSION_MAJOR}
     CRM_VER_MINOR=${PROJECT_VERSION_MINOR}
     CRM_VER_PATCH=${PROJECT_VERSION_PATCH}
+    CRM_TOOL_DESC="Canon CRM Cinema RAW Light Diagnostic CLI"
+    CRM_TOOL_INTERNAL="crm_probe"
+    CRM_TOOL_FILENAME="crm_probe.exe"
 )
 
 target_compile_options(crm_probe PRIVATE
@@ -174,9 +185,14 @@ target_compile_options(crm_probe PRIVATE
 
 target_link_libraries(crm_probe PRIVATE
     LibRaw::LibRaw
+    delayimp
     windowscodecs
     ole32
     shlwapi
+)
+
+target_link_options(crm_probe PRIVATE
+    "/DELAYLOAD:libraw.dll"
 )
 
 # ----------------------------------------------------------------------------
@@ -184,8 +200,10 @@ target_link_libraries(crm_probe PRIVATE
 # ----------------------------------------------------------------------------
 add_executable(test_thumb
     tools/test_thumb.cpp
+    tools/Tools.rc
     src/ComUtil.h
     src/Guid.h
+    src/Version.h
 )
 
 set_target_properties(test_thumb PROPERTIES
@@ -193,11 +211,22 @@ set_target_properties(test_thumb PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+if(CRM_STATIC_CRT_TOOLS)
+    set_property(TARGET test_thumb PROPERTY
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 target_compile_definitions(test_thumb PRIVATE
     UNICODE
     _UNICODE
     NOMINMAX
     WIN32_LEAN_AND_MEAN
+    CRM_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+    CRM_VER_MINOR=${PROJECT_VERSION_MINOR}
+    CRM_VER_PATCH=${PROJECT_VERSION_PATCH}
+    CRM_TOOL_DESC="Canon CRM Shell Thumbnail Verification CLI"
+    CRM_TOOL_INTERNAL="test_thumb"
+    CRM_TOOL_FILENAME="test_thumb.exe"
 )
 
 target_compile_options(test_thumb PRIVATE
@@ -213,3 +242,109 @@ target_link_libraries(test_thumb PRIVATE
     shlwapi
     gdi32
 )
+
+# ----------------------------------------------------------------------------
+# Install.exe & Uninstall.exe - Native one-click GUI installers (admin or per-user)
+# ----------------------------------------------------------------------------
+foreach(_app IN ITEMS Install Uninstall)
+    if(_app STREQUAL "Install")
+        set(_src tools/install_app.cpp)
+        set(_desc "Canon CRM Cinema RAW Light Codec Installer")
+    else()
+        set(_src tools/uninstall_app.cpp)
+        set(_desc "Canon CRM Cinema RAW Light Codec Uninstaller")
+    endif()
+
+    add_executable(${_app} WIN32
+        ${_src}
+        tools/Tools.rc
+        tools/SetupCommon.h
+        src/Guid.h
+        src/Version.h
+    )
+    set_target_properties(${_app} PROPERTIES
+        OUTPUT_NAME "${_app}"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+    target_compile_definitions(${_app} PRIVATE
+        UNICODE
+        _UNICODE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        CRM_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+        CRM_VER_MINOR=${PROJECT_VERSION_MINOR}
+        CRM_VER_PATCH=${PROJECT_VERSION_PATCH}
+        CRM_TOOL_DESC="${_desc}"
+        CRM_TOOL_INTERNAL="${_app}"
+        CRM_TOOL_FILENAME="${_app}.exe"
+    )
+    target_compile_options(${_app} PRIVATE
+        /W4
+        /EHsc
+        /utf-8
+    )
+    target_link_libraries(${_app} PRIVATE
+        ole32
+        shell32
+        advapi32
+    )
+    if(_app STREQUAL "Install")
+        target_link_libraries(${_app} PRIVATE urlmon)
+    endif()
+endforeach()
+
+# ----------------------------------------------------------------------------
+# Setup.exe - Self-contained native single-EXE installer (LZMS RCDATA payload)
+# ----------------------------------------------------------------------------
+set(CRM_PAYLOAD_FILE "" CACHE FILEPATH "Optional path to compressed payload.bin for building Setup.exe")
+if(CRM_PAYLOAD_FILE AND EXISTS "${CRM_PAYLOAD_FILE}")
+    file(TO_CMAKE_PATH "${CRM_PAYLOAD_FILE}" _CRM_PAYLOAD_CMAKE)
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/SetupPayload.rc.in"
+        "${CMAKE_BINARY_DIR}/SetupPayload.rc"
+        @ONLY
+    )
+    set_source_files_properties("${CMAKE_BINARY_DIR}/SetupPayload.rc" PROPERTIES
+        OBJECT_DEPENDS "${_CRM_PAYLOAD_CMAKE}"
+    )
+    add_executable(Setup WIN32
+        tools/setup_app.cpp
+        tools/Tools.rc
+        "${CMAKE_BINARY_DIR}/SetupPayload.rc"
+        tools/InstallCore.h
+        tools/SetupCommon.h
+        src/Guid.h
+        src/Version.h
+    )
+    set_target_properties(Setup PROPERTIES
+        OUTPUT_NAME "Setup"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    )
+    target_compile_definitions(Setup PRIVATE
+        UNICODE
+        _UNICODE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+        CRM_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+        CRM_VER_MINOR=${PROJECT_VERSION_MINOR}
+        CRM_VER_PATCH=${PROJECT_VERSION_PATCH}
+        CRM_TOOL_DESC="Canon CRM Cinema RAW Light Codec Setup"
+        CRM_TOOL_INTERNAL="Setup"
+        CRM_TOOL_FILENAME="CRMCodec-Setup.exe"
+    )
+    target_compile_options(Setup PRIVATE
+        /W4
+        /EHsc
+        /utf-8
+    )
+    target_link_libraries(Setup PRIVATE
+        ole32
+        shell32
+        advapi32
+        urlmon
+        comctl32
+        cabinet
+    )
+endif()

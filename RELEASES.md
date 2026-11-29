@@ -3,9 +3,16 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
-## Unreleased
+## v0.1.0
 
-Initial repository setup and CI/test scaffolding aligned with `windows-cr3-raw-codec`.
+Initial pre-release: native Windows 10 & 11 Explorer thumbnails, diagnostics CLI, and standalone installer for Canon `.CRM` (Cinema RAW Light) clips across 4K–8K cameras.
+
+### ✨ What's Included
+- **Windows Explorer Thumbnails (`CRMThumbnailProvider.dll`):** Displays native thumbnails for `.CRM` files (`4K`–`8K`, DCI 17:9 & 3:2 Open Gate) without colliding with `.CR3` photo codecs or Windows Photos.
+- **Automatic `CLog2` / `CLog3` / `PQ` RAW Decoding:** Inspects Canon Custom Picture (`CMT3`) metadata directly so washed-out Log/HDR previews render with rich, natural sRGB contrast in Explorer, while standard profiles use the instant embedded `PRVW` JPEG (`~1–3 ms`).
+- **Safe for Large Clips & Explorer Threads:** Streams `2–100+ GB` files cleanly with 64-bit offsets and heap-allocated `LibRaw` (`256 KB` worker-stack verified, `0` frames `>= 4096` bytes).
+- **Easy Native Setup:** Single-file `Setup.exe` (or portable ZIP with `Install.exe` / `Uninstall.exe`), supporting both **Install for me only** (no admin rights) and **Install for all users** on `x64` and `ARM64`.
+- **Diagnostic Tools:** Includes `crm_probe.exe` and `test_thumb.exe` for container inspection, frame export, and shell verification.
 
 ## Release Downloads Template
 

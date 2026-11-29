@@ -3,8 +3,13 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
-## Unreleased
+## v0.1.0
 
+- **Native Installers (`Setup.exe` / `Install.exe` / `Uninstall.exe`), Icon & E2E Packaging**:
+  - Added multi-resolution `assets/CRMCodec.ico` (`16x16`–`256x256`, dark navy cinema clapperboard + play ring + `.CRM` pill badge) and `tools/Tools.rc` version/icon resources for all CLI and installer binaries (with static `/MT` CRT linkage via `CRM_STATIC_CRT_TOOLS`).
+  - Added `tools/SetupCommon.h`, `tools/InstallCore.h`, `tools/install_app.cpp`, `tools/uninstall_app.cpp`, `tools/setup_app.cpp`, and `tools/SetupPayload.rc.in` supporting both non-admin per-user installs (`%LocalAppData%\Programs\CRMCodec` / `HKCU`) and UAC-elevated system-wide installs (`%ProgramFiles%\CRMCodec` / `HKLM`, AppContainer ACL, shadowing `HKCU` cleanup, lock-safe DLL swapping with `*.old.*` + `MOVEFILE_DELAY_UNTIL_REBOOT`, VC++ Redistributable check/download, and `SHChangeNotify`).
+  - Added LZMS payload packing (`scripts/pack_payload.ps1`), PowerShell management scripts (`scripts/install.ps1`, `scripts/uninstall.ps1`, `scripts/update.ps1`), and full `-Package` artifact creation in `scripts/build.ps1` (`CRMCodec-<arch>-portable.zip`, `CRMCodec-Setup-<arch>-v<ver>.exe`, `SHA256SUMS.txt`).
+  - Extended `tests/run_tests.ps1` (`-IncludeInstallTests`) and `tools/test_thumb.cpp` (`--contract`) with stack-frame audits across all 6 binaries (`Install.exe`, `Uninstall.exe`, `Setup.exe`, `test_thumb.exe`, `crm_probe.exe`, `CRMThumbnailProvider.dll`), 4×256 KB low-stack corrupt-stream/COM-contract tests, 4×256 KB concurrent forced RAW decode stress tests, ZIP/checksum checks, and live Setup → Shell/COM → Registry Tuning → Locked-DLL In-Place Upgrade → Uninstall E2E verification.
 - **Container Metadata Hardening, Visual Verification & CI Docs-Skip**:
   - Hardened `ReadCmt3GammaFromMoovStream` with explicit TIFF byte-order/magic (`II*\0` / `MM\0*`) validation and extracted `TryDecodeAnyEmbeddedThumb` so auto mode (`ThumbnailMode = 0`) gracefully falls back to embedded `PRVW`/`THMB` JPEGs if `unpack()`/`dcraw_process()` fails on an unsupported Cinema EOS body.
   - Updated `crm_probe.exe` usage string (`[--half|--full|--thumb]`), cleaned up stale placeholder messaging from `scripts/build.ps1`, and verified live Windows Shell `IShellItemImageFactory` plus all 29 EOS R6 Mark III clips.

@@ -278,11 +278,12 @@ HRESULT STDMETHODCALLTYPE CrmThumbnailProvider::GetThumbnail(UINT cx, HBITMAP* p
         opts.noAutoBright = tuning.noAutoBright;
         opts.scanTopBoxes = false;
 
+        const UINT boundedCx = (std::min)(cx, 4096u);
         CrmProbeReport report{};
         CrmImageBGR24 image{};
         hr = ProbeAndDecodeCrmStream(localStream, opts, report, &image);
         if (SUCCEEDED(hr))
-            hr = CreateThumbnailBitmapFromBGR24(image, cx, phbmp);
+            hr = CreateThumbnailBitmapFromBGR24(image, boundedCx, phbmp);
     }
     catch (...)
     {

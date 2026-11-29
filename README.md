@@ -2,7 +2,7 @@
 
 Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema RAW Light)** files across **4K to 8K** (including **Canon EOS R6 Mark III**, EOS C50, R5 / R5 C / R5 Mark II, R1, R3, C80, C400, C70, C200, C300 Mark III, and C500 Mark II), powered by **LibRaw**.
 
-> **Status:** Active pre-1.0 development (`v0.1.0` pre-release — `CRMThumbnailProvider.dll` and `crm_probe.exe` working; installers & `v1.0.0` release pending).
+> **Status:** Active **`v0.1.0` pre-release** — Explorer thumbnails + `Setup.exe` is available under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases); Media Foundation video playback, audio & GPU LUTs is next on `main` before **`v1.0.0`**.
 
 ---
 
@@ -16,17 +16,17 @@ Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema 
 
 ---
 
-## Building & Testing Locally
+## Building, Packaging & Testing Locally
 
 ```powershell
-# Build LibRaw (OpenMP) + CRMThumbnailProvider.dll, crm_probe.exe, test_thumb.exe
-powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
+# Build LibRaw (OpenMP) + CRMThumbnailProvider.dll, CLI tools, Install.exe, Uninstall.exe, Setup.exe & dist/ ZIP
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Package
 
-# Register per-user Shell thumbnail handler without Admin rights
+# Register per-user Shell thumbnail handler without Admin rights (or install via .\scripts\install.ps1 / Setup.exe)
 regsvr32 /s /n /i:user .\build\bin\CRMThumbnailProvider.dll
 
-# Run PowerShell AST, stack-frame audit (< 4096 bytes), and probe/thumbnail smoke checks
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run_tests.ps1
+# Run PowerShell AST, stack-frame audit (< 4096 bytes), smoke checks, and live Setup/Upgrade/Uninstall E2E tests
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run_tests.ps1 -IncludeInstallTests
 ```
 
 ---
