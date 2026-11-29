@@ -3,6 +3,13 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
+## v0.1.2
+
+- **Zero-LibRaw Fast-Path, Native WIC Downscaling & `CLog2`/`CLog3`/`PQ`/`HLG` Viewing LUT**:
+  - Added `ScanCrmFastPreview` and `DecodeEmbeddedPreviewToHBitmap` in `src/CrmProbe.*` and updated `CrmThumbnailProvider::GetThumbnail` so default `ThumbnailMode = 0` (and `2`) decodes `uuid`/`PRVW` (or `moov`/`THMB`) via a single WIC pipeline (`IWICBitmapScaler` DCT downscale → EXIF/`CMT1` orientation → `32bppBGRA` DIB) **without loading `libraw.dll` or `vcomp140.dll`** into Explorer worker processes.
+  - Added calibrated in-place `CLog2`, `CLog3`, `PQ` (`ST.2084`), and `HLG` (`BT.2100` `0x27` inverse OETF + Rec.2020→Rec.709 gamut transform) → sRGB viewing LUTs applied directly to the scaled DIB pixels (removing the washed-out greenish cast on HDR HLG previews and matching `CLog2`/`CLog3` black floor & contrast to `Normal`; `ThumbnailMode = 1` retains the forced `LibRaw` CRX RAW path).
+  - Updated `src/CrmProbe.h` and `tools/InstallCore.h` user-facing descriptions for `CLog2`/`CLog3`/`PQ`/`HLG` support, and added isolated Zero-LibRaw (`CRMThumbnailProvider.dll` without `libraw.dll`) multi-threaded `256 KB` low-stack regression coverage, synthetic `CMT1` rotation (`orientation=6` axis swap) + `CLog2` & `HLG` Viewing-LUT checks, and a `--strip-preview` `/DELAYLOAD:libraw.dll` fallback test in `tools/test_thumb.cpp` and `tests/run_tests.ps1`.
+
 ## v0.1.1
 
 - **Fix `CRM LightRaw` (`Quality == 130`) Magenta Color Cast in RAW Decoding**:

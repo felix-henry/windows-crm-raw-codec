@@ -143,6 +143,54 @@ if ($localCrm -and (Test-Path $probeExe)) {
                 throw "test_thumb.exe did not produce a valid PNG output."
             }
 
+            # Also verify Zero-LibRaw Fast-Path (CRMThumbnailProvider.dll alone, no libraw.dll / vcomp140.dll)
+            # on both standard and flat Log/PQ clips with 4 x 256 KB Explorer worker stacks
+            $noLibRawDir = Join-Path $env:TEMP "CRMNoLibRaw_$([Guid]::NewGuid().ToString('N'))"
+            New-Item -ItemType Directory -Force $noLibRawDir | Out-Null
+            try {
+                $isoDll = Join-Path $noLibRawDir "CRMThumbnailProvider.dll"
+                Copy-Item -Path $codecDll -Destination $isoDll -Force
+
+                $hkcuTuningFast = "HKCU:\SOFTWARE\CRMCodec"
+                $hadFastKey = Test-Path $hkcuTuningFast
+                $prevFastMode = if ($hadFastKey) { (Get-ItemProperty -Path $hkcuTuningFast -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode } else { $null }
+                try {
+                    New-Item -Path $hkcuTuningFast -Force | Out-Null
+                    New-ItemProperty -Path $hkcuTuningFast -Name "ThumbnailMode" -PropertyType DWord -Value 0 -Force | Out-Null
+
+                    & $testThumbExe $localCrm.FullName $tmpShellThumbOut --cx 256 --low-stack --threads 4 --dll $isoDll
+                    if ($LASTEXITCODE -ne 0) { throw "Zero-LibRaw fast path failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+
+                    $flatCrm = $null
+                    foreach ($cand in (Get-ChildItem -Path (Join-Path $RepoRoot ".local\test_videos"), $RepoRoot -Filter "*.CRM" -File -ErrorAction SilentlyContinue)) {
+                        $probeTxt = (& $probeExe $cand.FullName --maxframes 1) -join "`n"
+                        if ($probeTxt -match "0x4032=0x(19|24|26)\b") {
+                            $flatCrm = $cand
+                            break
+                        }
+                    }
+                    if ($flatCrm) {
+                        & $testThumbExe $flatCrm.FullName $tmpShellThumbOut --cx 256 --low-stack --threads 4 --dll $isoDll
+                        if ($LASTEXITCODE -ne 0) { throw "Zero-LibRaw Log/PQ Viewing-LUT fast path failed on $($flatCrm.Name) with exit code $LASTEXITCODE" }
+                        Write-Host "   Zero-LibRaw PRVW/LUT fast path OK ($($localCrm.Name) & $($flatCrm.Name))." -ForegroundColor Green
+                    }
+
+                    # Verify Preview-less .CRM fallback dynamically delay-loads libraw.dll under ThumbnailMode = 0
+                    & $testThumbExe $localCrm.FullName $tmpShellThumbOut --cx 256 --low-stack --strip-preview --dll $codecDll
+                    if ($LASTEXITCODE -ne 0) { throw "Preview-stripped LibRaw delay-load fallback failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+                    Write-Host "   Preview-stripped LibRaw delay-load fallback OK ($($localCrm.Name))." -ForegroundColor Green
+                } finally {
+                    if ($hadFastKey) {
+                        if ($null -ne $prevFastMode) { Set-ItemProperty -Path $hkcuTuningFast -Name "ThumbnailMode" -Value $prevFastMode -Force }
+                        else { Remove-ItemProperty -Path $hkcuTuningFast -Name "ThumbnailMode" -ErrorAction SilentlyContinue }
+                    } else {
+                        Remove-Item -Path $hkcuTuningFast -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            } finally {
+                Remove-Item -Path $noLibRawDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+
             # Also verify forced LibRaw CRX RAW path concurrently on 4 x 256 KB Explorer worker stacks
             $hkcuTuningTmp = "HKCU:\SOFTWARE\CRMCodec"
             $hadTuningKey = Test-Path $hkcuTuningTmp

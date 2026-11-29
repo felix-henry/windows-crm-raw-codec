@@ -290,11 +290,11 @@ inline bool FinalizeCodecInstall(
             targetDir +
             L(
                 L"\n\n.CRM Cinema RAW Light clips in Windows Explorer will now render thumbnails automatically "
-                L"(including CLog2, CLog3 & PQ RAW previews).\n\n"
+                L"(including CLog2, CLog3, PQ & HLG Log/HDR previews).\n\n"
                 L"Tip: If old cached icons remain visible, clear them via "
                 L"Windows Disk Cleanup (cleanmgr.exe -> Thumbnails).",
                 L"\n\n.CRM-Cinema-RAW-Light-Clips erhalten im Windows Explorer nun automatisch Thumbnails "
-                L"(inklusive CLog2-, CLog3- und PQ-RAW-Vorschauen).\n\n"
+                L"(inklusive CLog2-, CLog3-, PQ- und HLG-Log/HDR-Vorschauen).\n\n"
                 L"Tipp: Falls alte gecachte Symbole sichtbar bleiben, können Sie diese über "
                 L"die Windows-Datenträgerbereinigung (cleanmgr.exe -> Miniaturansichten) leeren.");
 
@@ -358,9 +358,9 @@ inline InstallScopeChoice PromptInstallScope(
         L"Install Canon CRM Cinema RAW Light Codec",
         L"Canon CRM Cinema RAW Light Codec installieren");
     cfg.pszContent = L(
-        L"Renders .CRM Cinema RAW Light thumbnails in Windows Explorer (including automatic CLog2/CLog3/PQ RAW previews) "
+        L"Renders .CRM Cinema RAW Light thumbnails in Windows Explorer (including automatic CLog2/CLog3/PQ/HLG Log & HDR previews) "
         L"without colliding with .CR3 still photo codecs. Existing installations in the chosen folder are updated automatically.",
-        L"Erzeugt .CRM-Cinema-RAW-Light-Thumbnails im Windows Explorer (inkl. automatischer CLog2-/CLog3-/PQ-RAW-Vorschauen) "
+        L"Erzeugt .CRM-Cinema-RAW-Light-Thumbnails im Windows Explorer (inkl. automatischer CLog2-/CLog3-/PQ-/HLG-Log/HDR-Vorschauen) "
         L"ohne Konflikt mit .CR3-Foto-Codecs. Bestehende Installationen im gewählten Ordner werden automatisch aktualisiert.");
     cfg.cButtons = 2;
     cfg.pButtons = buttons;

@@ -95,10 +95,43 @@ struct CrmImageBGR24
     std::vector<uint8_t> pixels;
 };
 
+struct CrmFastPreviewInfo
+{
+    bool isFtypCrx = false;
+    bool hasMoov = false;
+    int canonLog = 0;
+    uint16_t customGammaFlags = 0;
+    uint32_t customGammaId = 0;
+    bool hasFlatEmbeddedPreview = false;
+    uint16_t exifOrientation = 0;
+    uint64_t thumbOffset = 0;
+    uint32_t thumbLength = 0;
+};
+
 /**
  * Fast header-only check verifying that stream starts with an ISO-BMFF 'ftypcrx ' box.
  */
 bool QuickProbeFtypCrx(IStream* stream);
+
+void ComputeScaledSizeForMaxDim(uint32_t srcW, uint32_t srcH, UINT maxDim, UINT& outW, UINT& outH);
+
+/**
+ * Pure ISO-BMFF container scan extracting CMT1/CMT3 metadata and PRVW/THMB JPEG bounds
+ * without loading or invoking LibRaw.
+ */
+bool ScanCrmFastPreview(IStream* stream, CrmFastPreviewInfo& outInfo);
+
+/**
+ * Decodes the embedded JPEG preview located by ScanCrmFastPreview directly into a scaled 32-bpp BGRA
+ * DIB bitmap via a single WIC pipeline, applying a calibrated CLog2/CLog3/PQ/HLG viewing LUT in-place
+ * on the scaled pixels when requested.
+ */
+HRESULT DecodeEmbeddedPreviewToHBitmap(
+    IStream* stream,
+    const CrmFastPreviewInfo& info,
+    UINT maxDim,
+    bool applyFlatViewingLut,
+    HBITMAP* phbmp);
 
 /**
  * Inspects top-level ISO-BMFF boxes (when requested) without buffering file payloads,

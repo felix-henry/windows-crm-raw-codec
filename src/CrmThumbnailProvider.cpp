@@ -41,36 +41,6 @@ ThumbnailTuning LoadThumbnailTuning()
     return cfg;
 }
 
-void ComputeScaledSize(uint32_t srcW, uint32_t srcH, UINT maxDim, UINT& outW, UINT& outH)
-{
-    if (srcW == 0 || srcH == 0 || maxDim == 0)
-    {
-        outW = 0;
-        outH = 0;
-        return;
-    }
-
-    if (srcW <= maxDim && srcH <= maxDim)
-    {
-        outW = srcW;
-        outH = srcH;
-        return;
-    }
-
-    if (srcW >= srcH)
-    {
-        outW = maxDim;
-        const double scaledH = static_cast<double>(srcH) * static_cast<double>(maxDim) / static_cast<double>(srcW);
-        outH = (std::max)(1u, static_cast<UINT>(std::lround(scaledH)));
-    }
-    else
-    {
-        outH = maxDim;
-        const double scaledW = static_cast<double>(srcW) * static_cast<double>(maxDim) / static_cast<double>(srcH);
-        outW = (std::max)(1u, static_cast<UINT>(std::lround(scaledW)));
-    }
-}
-
 HRESULT CreateThumbnailBitmapFromBGR24(const CrmImageBGR24& img, UINT maxDim, HBITMAP* phbmp)
 {
     if (!phbmp || img.width == 0 || img.height == 0 || img.pixels.empty())
@@ -80,7 +50,7 @@ HRESULT CreateThumbnailBitmapFromBGR24(const CrmImageBGR24& img, UINT maxDim, HB
 
     UINT targetW = 0;
     UINT targetH = 0;
-    ComputeScaledSize(img.width, img.height, maxDim, targetW, targetH);
+    ComputeScaledSizeForMaxDim(img.width, img.height, maxDim, targetW, targetH);
     if (targetW == 0 || targetH == 0)
         return E_FAIL;
 
@@ -249,9 +219,6 @@ HRESULT STDMETHODCALLTYPE CrmThumbnailProvider::GetThumbnail(UINT cx, HBITMAP* p
     if (pdwAlpha)
         *pdwAlpha = WTSAT_RGB;
 
-    if (!EnsureLibRawLoaded())
-        return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
-
     IStream* localStream = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -265,6 +232,34 @@ HRESULT STDMETHODCALLTYPE CrmThumbnailProvider::GetThumbnail(UINT cx, HBITMAP* p
     try
     {
         const ThumbnailTuning tuning = LoadThumbnailTuning();
+        const UINT boundedCx = (std::min)(cx, 4096u);
+
+        // Zero-LibRaw fast path: ThumbnailMode 0 (PRVW JPEG + Log/HDR LUT) or 2 (unmodified PRVW JPEG).
+        // Avoids loading libraw.dll / vcomp140.dll unless forced (ThumbnailMode=1) or no preview is found.
+        if (tuning.thumbnailMode == 0 || tuning.thumbnailMode == 2)
+        {
+            CrmFastPreviewInfo fastInfo{};
+            if (ScanCrmFastPreview(localStream, fastInfo) && fastInfo.thumbLength > 0)
+            {
+                hr = DecodeEmbeddedPreviewToHBitmap(
+                    localStream,
+                    fastInfo,
+                    boundedCx,
+                    tuning.thumbnailMode == 0 /* applyFlatViewingLut */,
+                    phbmp);
+                if (SUCCEEDED(hr) && *phbmp)
+                {
+                    localStream->Release();
+                    return S_OK;
+                }
+            }
+        }
+
+        if (!EnsureLibRawLoaded())
+        {
+            localStream->Release();
+            return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
+        }
 
         CrmDecodeOptions opts{};
         opts.frameIndex = 0;
@@ -278,7 +273,6 @@ HRESULT STDMETHODCALLTYPE CrmThumbnailProvider::GetThumbnail(UINT cx, HBITMAP* p
         opts.noAutoBright = tuning.noAutoBright;
         opts.scanTopBoxes = false;
 
-        const UINT boundedCx = (std::min)(cx, 4096u);
         CrmProbeReport report{};
         CrmImageBGR24 image{};
         hr = ProbeAndDecodeCrmStream(localStream, opts, report, &image);

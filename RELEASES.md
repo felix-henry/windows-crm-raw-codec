@@ -3,6 +3,15 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v0.1.2
+
+Performance and color pre-release dramatically speeding up Windows Explorer `.CRM` thumbnails while unifying colors across `Normal`, `CLog2`, `CLog3`, `HDR PQ`, and `HDR HLG` profiles.
+
+### ⚡ Performance & Color Improvements
+- **Zero-LibRaw Fast Path (~10× Faster & Lower Memory):** Windows Explorer now scans container metadata and embedded `PRVW`/`THMB` previews directly via WIC without loading `libraw.dll` or OpenMP in default mode (`ThumbnailMode = 0`).
+- **Calibrated `CLog2`, `CLog3`, `PQ` & `HLG` Viewing LUTs:** Log and HDR clips now receive instant, calibrated sRGB color & gamut transforms directly on the downscaled thumbnail—eliminating the greenish cast on `HDR HLG` previews and giving `CLog2`/`CLog3` thumbnails clean shadows and rich contrast matching `Normal` clips.
+- **Full RAW Fallback Preserved:** `ThumbnailMode = 1` continues to decode CRX RAW frames via `LibRaw` on demand (and automatically activates if a `.CRM` clip has no embedded preview).
+
 ## v0.1.1
 
 Maintenance pre-release fixing `CRM LightRaw` (`LT`) color rendering for Log/HDR thumbnails and unifying the portable ZIP installer UX with `Setup.exe`.

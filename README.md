@@ -2,7 +2,7 @@
 
 Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema RAW Light)** files across **4K to 8K** (including **Canon EOS R6 Mark III**, EOS C50, R5 / R5 C / R5 Mark II, R1, R3, C80, C400, C70, C200, C300 Mark III, and C500 Mark II), powered by **LibRaw**.
 
-> **Status:** Active **`v0.1.1` pre-release** — Explorer thumbnails + `Setup.exe` is tagged as a source-only pre-release under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases) (build locally via `scripts/build.ps1 -Package`); prebuilt binary installers will ship with **`v1.0.0`**.
+> **Status:** Active **`v0.1.2` pre-release** — Explorer thumbnails + `Setup.exe` is tagged as a source-only pre-release under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases) (build locally via `scripts/build.ps1 -Package`); prebuilt binary installers will ship with **`v1.0.0`**.
 
 ---
 
@@ -10,7 +10,7 @@ Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema 
 
 - **Container & Bitstream:** Canon `.CRM` uses an ISO-BMFF (`ftypcrx `) container with Canon's proprietary CRX RAW compression—closely related to `.CR3`, extended for multi-frame Cinema RAW Light tracks and multi-gigabyte video files (`> 4 GB` 64-bit offsets).
 - **Clean Coexistence with `.CR3`:** Registered exclusively on the `.crm` extension (`IThumbnailProvider`, `PerceivedType = video`) rather than global `ftypcrx ` WIC pattern matching, avoiding conflicts with [windows-cr3-raw-codec](https://github.com/felix-henry/windows-cr3-raw-codec) or Windows Photos.
-- **Smart Color Pipeline (`CMT3` Log/HDR + Instant Fast Path):** Uses fast embedded `PRVW`/`THMB` JPEGs (`~1–3 ms`) for standard profiles (`Normal`, `Canon 709`, `BT.709 Standard`, `HLG`), and inspects `CMT3` tags (`0x4032` / `0x4041`) directly in `moov` to decode `CLog2`, `CLog3`, and `PQ` clips from linear CRX RAW (with embedded JPEG fallback on Cinema EOS bodies lacking full RAW matrix support).
+- **Smart Color Pipeline (`CMT3` Log/HDR + Zero-LibRaw Fast Path):** Parses `moov`/`CMT1`+`CMT3` and `uuid`/`PRVW` directly in ISO-BMFF without loading `libraw.dll` or OpenMP in Explorer workers (`ThumbnailMode = 0`), downscales JPEG frames natively via WIC, and applies calibrated `CLog2` / `CLog3` / `PQ` / `HLG` → sRGB viewing transforms in-place on the scaled thumbnail pixels (while `ThumbnailMode = 1` preserves full `LibRaw` CRX RAW decoding with automatic `CRM LightRaw` WB handling).
 - **Explorer Thread-Stack Safety:** `LibRaw` and working buffers are always heap-allocated (`std::make_unique`) and verified in CI (`0` stack frames `>= 4096` bytes) to stay safe inside Windows Explorer's 512 KB worker stacks.
 - **Large-File Efficiency:** Combines a 4 × 64 KB `IStream` LRU cache with `LIBRAW_RAWOPTIONS_CR3_DYNAMIC_FRAME_LIMIT` (`cr3_maxframes = 1` for thumbnails) so multi-gigabyte clips open in ~1 ms without scanning the full sample table.
 

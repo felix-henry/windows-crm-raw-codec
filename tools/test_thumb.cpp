@@ -8,6 +8,7 @@
 #include <shlwapi.h>
 #include <thumbcache.h>
 #include <wincodec.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -80,12 +81,153 @@ HRESULT SaveHBitmapToPng(HBITMAP hbmp, const wchar_t* outPath)
     return hr;
 }
 
+class PreviewStrippedStream final : public IStream
+{
+public:
+    explicit PreviewStrippedStream(IStream* inner) : inner_(inner)
+    {
+        if (inner_)
+        {
+            inner_->AddRef();
+            STATSTG st{};
+            if (SUCCEEDED(inner_->Stat(&st, STATFLAG_NONAME)))
+                totalSize_ = st.cbSize.QuadPart;
+
+            constexpr size_t kHeaderWindow = 2u * 1024u * 1024u;
+            const ULONG readLen = static_cast<ULONG>((std::min<uint64_t>)(totalSize_, kHeaderWindow));
+            if (readLen > 0)
+            {
+                headerBuf_.resize(readLen);
+                LARGE_INTEGER zero{};
+                inner_->Seek(zero, STREAM_SEEK_SET, nullptr);
+                ULONG got = 0;
+                if (SUCCEEDED(inner_->Read(headerBuf_.data(), readLen, &got)))
+                    headerBuf_.resize(got);
+                else
+                    headerBuf_.clear();
+
+                // Scrub PRVW, THMB, and Canon Preview UUID from header window so LibRaw fallback triggers.
+                for (size_t i = 0; i + 4 <= headerBuf_.size(); ++i)
+                {
+                    if (std::memcmp(&headerBuf_[i], "PRVW", 4) == 0 ||
+                        std::memcmp(&headerBuf_[i], "THMB", 4) == 0)
+                    {
+                        std::memcpy(&headerBuf_[i], "XXXX", 4);
+                    }
+                }
+                constexpr BYTE kCanonUuid[16] = {
+                    0xEA, 0xF4, 0x2B, 0x5E, 0x1C, 0x98, 0x4B, 0x88,
+                    0xB9, 0xFB, 0xB7, 0xDC, 0x40, 0x6E, 0x4D, 0x16};
+                for (size_t i = 0; i + 16 <= headerBuf_.size(); ++i)
+                {
+                    if (std::memcmp(&headerBuf_[i], kCanonUuid, 16) == 0)
+                        std::memset(&headerBuf_[i], 0, 16);
+                }
+            }
+        }
+    }
+
+    ~PreviewStrippedStream()
+    {
+        if (inner_)
+            inner_->Release();
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+    {
+        if (!ppv) return E_INVALIDARG;
+        *ppv = nullptr;
+        if (riid == IID_IUnknown || riid == IID_IStream || riid == IID_ISequentialStream)
+        {
+            *ppv = static_cast<IStream*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refCount_)); }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG r = static_cast<ULONG>(InterlockedDecrement(&refCount_));
+        if (r == 0) delete this;
+        return r;
+    }
+
+    HRESULT STDMETHODCALLTYPE Read(void* pv, ULONG cb, ULONG* pcbRead) override
+    {
+        if (pcbRead) *pcbRead = 0;
+        if (!pv) return STG_E_INVALIDPOINTER;
+        if (cb == 0 || pos_ >= totalSize_) return S_FALSE;
+
+        const ULONG availTotal = static_cast<ULONG>((std::min<uint64_t>)(cb, totalSize_ - pos_));
+        ULONG done = 0;
+        if (pos_ < headerBuf_.size())
+        {
+            const ULONG fromHdr = static_cast<ULONG>((std::min<uint64_t>)(availTotal, headerBuf_.size() - pos_));
+            std::memcpy(pv, headerBuf_.data() + pos_, fromHdr);
+            pos_ += fromHdr;
+            done += fromHdr;
+        }
+        if (done < availTotal && inner_)
+        {
+            LARGE_INTEGER li{};
+            li.QuadPart = static_cast<LONGLONG>(pos_);
+            HRESULT hr = inner_->Seek(li, STREAM_SEEK_SET, nullptr);
+            ULONG got = 0;
+            if (SUCCEEDED(hr))
+                hr = inner_->Read(static_cast<BYTE*>(pv) + done, availTotal - done, &got);
+            if (FAILED(hr))
+                return hr;
+            pos_ += got;
+            done += got;
+        }
+        if (pcbRead) *pcbRead = done;
+        return (done < cb) ? S_FALSE : S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Write(const void*, ULONG, ULONG*) override { return STG_E_ACCESSDENIED; }
+    HRESULT STDMETHODCALLTYPE Seek(LARGE_INTEGER dlibMove, DWORD dwOrigin, ULARGE_INTEGER* plibNewPosition) override
+    {
+        int64_t base = 0;
+        if (dwOrigin == STREAM_SEEK_CUR) base = static_cast<int64_t>(pos_);
+        else if (dwOrigin == STREAM_SEEK_END) base = static_cast<int64_t>(totalSize_);
+        else if (dwOrigin != STREAM_SEEK_SET) return STG_E_INVALIDFUNCTION;
+
+        const int64_t next = base + dlibMove.QuadPart;
+        if (next < 0) return STG_E_INVALIDFUNCTION;
+        pos_ = static_cast<uint64_t>(next);
+        if (plibNewPosition) plibNewPosition->QuadPart = pos_;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetSize(ULARGE_INTEGER) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CopyTo(IStream*, ULARGE_INTEGER, ULARGE_INTEGER*, ULARGE_INTEGER*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Commit(DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Revert() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE LockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE UnlockRegion(ULARGE_INTEGER, ULARGE_INTEGER, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Stat(STATSTG* pstatstg, DWORD grfStatFlag) override
+    {
+        if (!pstatstg || !inner_) return E_INVALIDARG;
+        return inner_->Stat(pstatstg, grfStatFlag);
+    }
+    HRESULT STDMETHODCALLTYPE Clone(IStream**) override { return E_NOTIMPL; }
+
+private:
+    LONG refCount_ = 1;
+    IStream* inner_ = nullptr;
+    uint64_t totalSize_ = 0;
+    uint64_t pos_ = 0;
+    std::vector<BYTE> headerBuf_;
+};
+
 struct ThumbJobArgs
 {
     const wchar_t* crmPath = nullptr;
     const wchar_t* dllPath = nullptr;
     const wchar_t* outPngPath = nullptr;
     UINT cx = 256;
+    bool stripPreview = false;
     HRESULT hr = E_FAIL;
     UINT outW = 0;
     UINT outH = 0;
@@ -127,7 +269,13 @@ HRESULT RunDirectThumbJob(ThumbJobArgs& args)
         args.crmPath, STGM_READ | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &fileStream);
     if (SUCCEEDED(hr) && fileStream)
     {
-        hr = initStream->Initialize(fileStream, STGM_READ);
+        IStream* targetStream = fileStream;
+        if (args.stripPreview)
+            targetStream = new PreviewStrippedStream(fileStream);
+
+        hr = initStream->Initialize(targetStream, STGM_READ);
+        if (args.stripPreview)
+            targetStream->Release();
         fileStream->Release();
     }
 
@@ -138,7 +286,15 @@ HRESULT RunDirectThumbJob(ThumbJobArgs& args)
 
     HBITMAP hbmp = nullptr;
     if (SUCCEEDED(hr) && provider)
+    {
+        const bool hadLibRawBefore = (GetModuleHandleW(L"libraw.dll") != nullptr);
         hr = provider->GetThumbnail(args.cx, &hbmp, &args.alphaType);
+        if (SUCCEEDED(hr) && args.stripPreview)
+        {
+            if (hadLibRawBefore || GetModuleHandleW(L"libraw.dll") == nullptr)
+                hr = E_UNEXPECTED;
+        }
+    }
     if (provider)
         provider->Release();
 
@@ -197,6 +353,156 @@ HRESULT CreateMemoryStream(const void* data, ULONG size, IStream** outStream)
         return E_OUTOFMEMORY;
     *outStream = mem;
     return S_OK;
+}
+
+void WriteBE32(std::vector<BYTE>& dst, size_t pos, uint32_t v)
+{
+    dst[pos + 0] = static_cast<BYTE>((v >> 24) & 0xFF);
+    dst[pos + 1] = static_cast<BYTE>((v >> 16) & 0xFF);
+    dst[pos + 2] = static_cast<BYTE>((v >> 8) & 0xFF);
+    dst[pos + 3] = static_cast<BYTE>(v & 0xFF);
+}
+
+void WriteLE16(std::vector<BYTE>& dst, size_t pos, uint16_t v)
+{
+    dst[pos + 0] = static_cast<BYTE>(v & 0xFF);
+    dst[pos + 1] = static_cast<BYTE>((v >> 8) & 0xFF);
+}
+
+void WriteLE32(std::vector<BYTE>& dst, size_t pos, uint32_t v)
+{
+    dst[pos + 0] = static_cast<BYTE>(v & 0xFF);
+    dst[pos + 1] = static_cast<BYTE>((v >> 8) & 0xFF);
+    dst[pos + 2] = static_cast<BYTE>((v >> 16) & 0xFF);
+    dst[pos + 3] = static_cast<BYTE>((v >> 24) & 0xFF);
+}
+
+bool EncodeSolidLandscapeJpeg(UINT width, UINT height, BYTE fillRgb, std::vector<BYTE>& outJpeg)
+{
+    outJpeg.clear();
+    IWICImagingFactory* factory = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) || !factory)
+        return false;
+
+    std::vector<BYTE> rgb(static_cast<size_t>(width) * static_cast<size_t>(height) * 3, fillRgb);
+    IStream* mem = nullptr;
+    IWICBitmap* bmp = nullptr;
+    IWICBitmapEncoder* enc = nullptr;
+    IWICBitmapFrameEncode* frame = nullptr;
+
+    HRESULT hr = CreateStreamOnHGlobal(nullptr, TRUE, &mem);
+    if (SUCCEEDED(hr))
+        hr = factory->CreateBitmapFromMemory(width, height, GUID_WICPixelFormat24bppBGR, width * 3, static_cast<UINT>(rgb.size()), rgb.data(), &bmp);
+    if (SUCCEEDED(hr))
+        hr = factory->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &enc);
+    if (SUCCEEDED(hr))
+        hr = enc->Initialize(mem, WICBitmapEncoderNoCache);
+    if (SUCCEEDED(hr))
+        hr = enc->CreateNewFrame(&frame, nullptr);
+    if (SUCCEEDED(hr))
+        hr = frame->Initialize(nullptr);
+    if (SUCCEEDED(hr))
+        hr = frame->SetSize(width, height);
+    WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR;
+    if (SUCCEEDED(hr))
+        hr = frame->SetPixelFormat(&pf);
+    if (SUCCEEDED(hr))
+        hr = frame->WriteSource(bmp, nullptr);
+    if (SUCCEEDED(hr))
+        hr = frame->Commit();
+    if (SUCCEEDED(hr))
+        hr = enc->Commit();
+
+    if (SUCCEEDED(hr) && mem)
+    {
+        STATSTG st{};
+        if (SUCCEEDED(mem->Stat(&st, STATFLAG_NONAME)) && st.cbSize.QuadPart > 0 && st.cbSize.QuadPart <= 4 * 1024 * 1024)
+        {
+            LARGE_INTEGER zero{};
+            mem->Seek(zero, STREAM_SEEK_SET, nullptr);
+            outJpeg.resize(static_cast<size_t>(st.cbSize.QuadPart));
+            ULONG readBytes = 0;
+            if (FAILED(mem->Read(outJpeg.data(), static_cast<ULONG>(outJpeg.size()), &readBytes)) || readBytes != outJpeg.size())
+                outJpeg.clear();
+        }
+    }
+
+    if (frame) frame->Release();
+    if (enc) enc->Release();
+    if (bmp) bmp->Release();
+    if (mem) mem->Release();
+    factory->Release();
+    return !outJpeg.empty();
+}
+
+std::vector<BYTE> BuildSyntheticRotatedCLog2Crm(const std::vector<BYTE>& jpegBytes, uint16_t orientation, uint32_t gammaId)
+{
+    // Build CMT1 TIFF (orientation tag 0x0112)
+    std::vector<BYTE> cmt1(8 + 2 + 12 + 4, 0);
+    cmt1[0] = 'I'; cmt1[1] = 'I'; cmt1[2] = 0x2A; cmt1[3] = 0x00;
+    WriteLE32(cmt1, 4, 8);
+    WriteLE16(cmt1, 8, 1);
+    WriteLE16(cmt1, 10, 0x0112); // Orientation
+    WriteLE16(cmt1, 12, 3);      // SHORT
+    WriteLE32(cmt1, 14, 1);
+    WriteLE16(cmt1, 18, orientation);
+
+    // Build CMT3 TIFF (0x4041 flags + 0x4032 customGammaId[1])
+    std::vector<BYTE> cmt3(8 + 2 + 2 * 12 + 4 + 8, 0);
+    cmt3[0] = 'I'; cmt3[1] = 'I'; cmt3[2] = 0x2A; cmt3[3] = 0x00;
+    WriteLE32(cmt3, 4, 8);
+    WriteLE16(cmt3, 8, 2);
+    // Entry 0: 0x4041 SHORT(1) = 0x8002
+    WriteLE16(cmt3, 10, 0x4041);
+    WriteLE16(cmt3, 12, 3);
+    WriteLE32(cmt3, 14, 1);
+    WriteLE16(cmt3, 18, 0x8002);
+    // Entry 1: 0x4032 LONG(2) -> offset 38
+    const uint32_t cmt3DataOff = 8 + 2 + 2 * 12 + 4;
+    WriteLE16(cmt3, 22, 0x4032);
+    WriteLE16(cmt3, 24, 4);
+    WriteLE32(cmt3, 26, 2);
+    WriteLE32(cmt3, 30, cmt3DataOff);
+    WriteLE32(cmt3, cmt3DataOff + 4, gammaId);
+
+    const size_t cmt1BoxSz = 8 + cmt1.size();
+    const size_t cmt3BoxSz = 8 + cmt3.size();
+    const size_t moovBoxSz = 8 + cmt1BoxSz + cmt3BoxSz;
+
+    const size_t prvwBoxSz = 8 + 12 + jpegBytes.size();
+    const size_t uuidBoxSz = 8 + 16 + 8 + prvwBoxSz;
+
+    std::vector<BYTE> crm(24 + moovBoxSz + uuidBoxSz, 0);
+    // 1. ftypcrx
+    WriteBE32(crm, 0, 24);
+    std::memcpy(&crm[4], "ftypcrx ", 8);
+    std::memcpy(&crm[16], "crx ", 4);
+    // 2. moov -> CMT1 + CMT3
+    size_t p = 24;
+    WriteBE32(crm, p, static_cast<uint32_t>(moovBoxSz));
+    std::memcpy(&crm[p + 4], "moov", 4);
+    p += 8;
+    WriteBE32(crm, p, static_cast<uint32_t>(cmt1BoxSz));
+    std::memcpy(&crm[p + 4], "CMT1", 4);
+    std::memcpy(&crm[p + 8], cmt1.data(), cmt1.size());
+    p += cmt1BoxSz;
+    WriteBE32(crm, p, static_cast<uint32_t>(cmt3BoxSz));
+    std::memcpy(&crm[p + 4], "CMT3", 4);
+    std::memcpy(&crm[p + 8], cmt3.data(), cmt3.size());
+    p += cmt3BoxSz;
+    // 3. Canon Preview uuid -> PRVW -> JPEG
+    WriteBE32(crm, p, static_cast<uint32_t>(uuidBoxSz));
+    std::memcpy(&crm[p + 4], "uuid", 4);
+    constexpr BYTE kCanonUuid[16] = {
+        0xEA, 0xF4, 0x2B, 0x5E, 0x1C, 0x98, 0x4B, 0x88,
+        0xB9, 0xFB, 0xB7, 0xDC, 0x40, 0x6E, 0x4D, 0x16};
+    std::memcpy(&crm[p + 8], kCanonUuid, 16);
+    crm[p + 8 + 16 + 7] = 1;
+    const size_t prvwOff = p + 8 + 16 + 8;
+    WriteBE32(crm, prvwOff, static_cast<uint32_t>(prvwBoxSz));
+    std::memcpy(&crm[prvwOff + 4], "PRVW", 4);
+    std::memcpy(&crm[prvwOff + 20], jpegBytes.data(), jpegBytes.size());
+    return crm;
 }
 
 int RunContractAndCorruptStreamChecks(const wchar_t* dllPath)
@@ -401,10 +707,82 @@ int RunContractAndCorruptStreamChecks(const wchar_t* dllPath)
         }
     }
 
+    // 4. Synthetic rotated CMT1 (orientation=6 -> 90deg CW axis swap) + CLog2 & HLG Viewing-LUT checks
+    if (failures == 0)
+    {
+        std::vector<BYTE> landscapeJpeg;
+        if (!EncodeSolidLandscapeJpeg(192, 96, 110, landscapeJpeg))
+        {
+            std::fprintf(stderr, "Synthetic check failed: could not encode test JPEG\n");
+            ++failures;
+        }
+        else
+        {
+            struct SyntheticCase { uint32_t gammaId; uint16_t orient; LONG expW; LONG expH; const char* name; };
+            const SyntheticCase kCases[] = {
+                {0x19, 6, 64, 128, "CLog2"},
+                {0x27, 1, 128, 64, "HLG"},
+            };
+            for (const auto& sc : kCases)
+            {
+                const std::vector<BYTE> synthCrm = BuildSyntheticRotatedCLog2Crm(landscapeJpeg, sc.orient, sc.gammaId);
+                IStream* s = nullptr;
+                IInitializeWithStream* init = nullptr;
+                IThumbnailProvider* thumb = nullptr;
+                if (FAILED(CreateMemoryStream(synthCrm.data(), static_cast<ULONG>(synthCrm.size()), &s)) ||
+                    FAILED(factory->CreateInstance(nullptr, IID_PPV_ARGS(&init))) ||
+                    FAILED(init->QueryInterface(IID_PPV_ARGS(&thumb))) ||
+                    FAILED(init->Initialize(s, STGM_READ)))
+                {
+                    std::fprintf(stderr, "Synthetic %s check failed: stream/provider init failed\n", sc.name);
+                    ++failures;
+                }
+                else
+                {
+                    HBITMAP hb = nullptr;
+                    WTS_ALPHATYPE alpha = WTSAT_UNKNOWN;
+                    if (FAILED(thumb->GetThumbnail(128, &hb, &alpha)) || !hb)
+                    {
+                        std::fprintf(stderr, "Synthetic %s check failed: GetThumbnail failed\n", sc.name);
+                        ++failures;
+                    }
+                    else
+                    {
+                        BITMAP bm{};
+                        if (GetObjectW(hb, sizeof(bm), &bm) != sizeof(bm) ||
+                            bm.bmWidth != sc.expW ||
+                            (bm.bmHeight > 0 ? bm.bmHeight : -bm.bmHeight) != sc.expH)
+                        {
+                            std::fprintf(stderr,
+                                         "Synthetic %s check failed: expected %ldx%ld, got %ldx%ld\n",
+                                         sc.name, sc.expW, sc.expH, bm.bmWidth, bm.bmHeight);
+                            ++failures;
+                        }
+                        else if (bm.bmBits)
+                        {
+                            const BYTE* px = static_cast<const BYTE*>(bm.bmBits);
+                            if (px[2] <= 115 || px[1] <= 115 || px[0] <= 115)
+                            {
+                                std::fprintf(stderr,
+                                             "Synthetic %s LUT check failed: unexpected output BGR=(%u,%u,%u)\n",
+                                             sc.name, px[0], px[1], px[2]);
+                                ++failures;
+                            }
+                        }
+                        DeleteObject(hb);
+                    }
+                }
+                if (thumb) thumb->Release();
+                if (init) init->Release();
+                if (s) s->Release();
+            }
+        }
+    }
+
     factory->Release();
     FreeLibrary(mod);
     if (failures == 0)
-        std::printf("Contract & 4x256KB corrupt-stream checks: OK\n");
+        std::printf("Contract, rotated CMT1/CLog2/HLG & 4x256KB corrupt-stream checks: OK\n");
     return (failures == 0) ? 0 : 1;
 }
 
@@ -454,7 +832,7 @@ DWORD WINAPI ThumbWorkerThread(LPVOID param)
 void PrintUsage()
 {
     std::printf("Usage:\n"
-                "  test_thumb.exe <input.CRM> <out.png> [--cx 256] [--dll <CRMThumbnailProvider.dll>] [--low-stack] [--threads N]\n"
+                "  test_thumb.exe <input.CRM> <out.png> [--cx 256] [--dll <CRMThumbnailProvider.dll>] [--low-stack] [--threads N] [--strip-preview]\n"
                 "  test_thumb.exe --contract <CRMThumbnailProvider.dll>\n"
                 "  test_thumb.exe --com-check\n");
 }
@@ -510,6 +888,10 @@ int wmain(int argc, wchar_t** argv)
         else if (wcscmp(argv[i], L"--low-stack") == 0)
         {
             lowStack = true;
+        }
+        else if (wcscmp(argv[i], L"--strip-preview") == 0)
+        {
+            baseArgs.stripPreview = true;
         }
         else if (wcscmp(argv[i], L"--threads") == 0 && i + 1 < argc)
         {
