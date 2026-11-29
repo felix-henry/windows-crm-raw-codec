@@ -56,6 +56,9 @@ struct CrmProbeReport
     int flip = 0;
     short canonQuality = -1;
     int canonLog = -1;
+    uint16_t customGammaFlags = 0; // CMT3 tag 0x4041 (e.g. 0x8002=CLog, 2=HDR, 1=SDR)
+    uint32_t customGammaId = 0;    // CMT3 tag 0x4032[1] (0x19=CLog2, 0x24=CLog3, 0x26=PQ, 0x27=HLG, 0x2E=Canon709, 0x10=BT.709)
+    bool hasFlatEmbeddedPreview = false;
     float isoSpeed = 0.0f;
     float shutter = 0.0f;
     float aperture = 0.0f;
@@ -76,6 +79,7 @@ struct CrmDecodeOptions
     bool halfSize = true;
     bool decodeImage = false;
     bool tryEmbeddedThumb = false;
+    bool skipFlatEmbeddedThumb = false; // If true, bypass embedded JPEG when CLog/PQ flat preview is detected
     int demosaicQuality = 2;     // 0=linear, 2=PPG, 3=AHD
     int highlightMode = 2;       // 0=clip, 2=blend, 5=rebuild
     int noAutoBright = 0;

@@ -5,6 +5,11 @@ For short, plain-English release notes used automatically on GitHub Releases (`v
 
 ## Unreleased
 
+- **Auto-Detection of `CLog2` / `CLog3` / `PQ` Flat Previews (`CMT3` `0x4032` & `0x4041`)**:
+  - Verified all 29 EOS R6 Mark III `.CRM` test clips across `Normal`, `Canon 709`, `CLog2`, `CLog3`, `PQ`, `HLG`, and `BT.709 Standard` (`24p`/`25p`, `StandardRaw`/`LightRaw`, Open Gate ON & OFF).
+  - Discovered that EOS R6 Mark III stores the active Custom Picture / Log / HDR profile in `CMT3` tags `0x4032` (`0x19`=CLog2, `0x24`=CLog3, `0x26`=PQ, `0x27`=HLG, `0x2E`=Canon 709, `0x10`=BT.709) and `0x4041` (`0x8002`=CLog, `2`=HDR, `1`=SDR), while `imCanon.CanonLog` (`0x4026`) remains `0`.
+  - Reads `CMT3` directly from the `moov` stream (avoiding a LibRaw `parseCR3_CTMD` `exif_cb` double-rewind bug that broke `cam_mul` and crop extraction) and automatically switches `CRMThumbnailProvider.dll` (`ThumbnailMode = 0`) to `LibRaw` half-size RAW whenever a flat `CLog2`/`CLog3`/`PQ` `PRVW` JPEG is detected (`ThumbnailMode = 2` forces embedded JPEG).
+  - Updated `tests/run_tests.ps1` to pick up local `.CRM` samples in `.local/test_videos/`.
 - **Windows Shell `IThumbnailProvider` (`CRMThumbnailProvider.dll`) & `test_thumb.exe`**:
   - Added `CRMThumbnailProvider.dll` (`src/CrmThumbnailProvider.*`, `src/ClassFactory.*`, `src/Registry.*`, `src/DllMain.cpp`, `src/Guid.h`, `src/CRMCodec.def`, `src/CRMCodec.rc`) implementing `IInitializeWithStream` + `IThumbnailProvider` bound strictly to `.crm` (`PerceivedType = video`, no `ftypcrx ` WIC collision with `CR3WICCodec`).
   - Added `/DELAYLOAD:libraw.dll` sibling loader (`EnsureLibRawLoaded`), `DllInstall` (`user` HKCU non-admin + HKLM machine-wide), and optional `HKCU`/`HKLM\SOFTWARE\CRMCodec` overrides (`ThumbnailMode`, `DemosaicQuality`, `HighlightMode`, `NoAutoBright`).

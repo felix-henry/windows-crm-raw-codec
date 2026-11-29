@@ -56,6 +56,136 @@ std::string CopyTrimmed(const char* src, size_t maxLen)
     return std::string(src, len);
 }
 
+uint16_t ReadOrderedU16(const uint8_t* p, unsigned int ord)
+{
+    if (ord == 0x4d4d)
+        return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+    return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
+}
+
+uint32_t ReadOrderedU32(const uint8_t* p, unsigned int ord)
+{
+    if (ord == 0x4d4d)
+    {
+        return (static_cast<uint32_t>(p[0]) << 24) |
+               (static_cast<uint32_t>(p[1]) << 16) |
+               (static_cast<uint32_t>(p[2]) << 8) |
+               static_cast<uint32_t>(p[3]);
+    }
+    return static_cast<uint32_t>(p[0]) |
+           (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) |
+           (static_cast<uint32_t>(p[3]) << 24);
+}
+
+void ParseCmt3GammaFromBuffer(const uint8_t* buf, size_t len, CrmProbeReport& report)
+{
+    if (!buf || len <= 16)
+        return;
+
+    const unsigned int tiffOrd =
+        (buf[0] == 'M' && buf[1] == 'M') ? 0x4d4d :
+        (buf[0] == 'I' && buf[1] == 'I') ? 0x4949 : 0u;
+    if (tiffOrd == 0u)
+        return;
+
+    const uint32_t ifdOffset = ReadOrderedU32(buf + 4, tiffOrd);
+    if (static_cast<uint64_t>(ifdOffset) + 2 > len)
+        return;
+
+    const uint16_t entryCount = ReadOrderedU16(buf + ifdOffset, tiffOrd);
+    const size_t entriesStart = static_cast<size_t>(ifdOffset) + 2;
+    if (entriesStart + static_cast<size_t>(entryCount) * 12 > len)
+        return;
+
+    for (uint16_t i = 0; i < entryCount; ++i)
+    {
+        const uint8_t* e = buf + entriesStart + static_cast<size_t>(i) * 12;
+        const uint16_t entryTag = ReadOrderedU16(e, tiffOrd);
+        const uint16_t entryType = ReadOrderedU16(e + 2, tiffOrd);
+        const uint32_t count = ReadOrderedU32(e + 4, tiffOrd);
+        const uint32_t valOff = ReadOrderedU32(e + 8, tiffOrd);
+
+        if (entryTag == 0x4041 && entryType == 3 && count == 1)
+        {
+            report.customGammaFlags = ReadOrderedU16(e + 8, tiffOrd);
+        }
+        else if (entryTag == 0x4032 && entryType == 4 && count >= 2 &&
+                 static_cast<uint64_t>(valOff) + 8 <= len)
+        {
+            report.customGammaId = ReadOrderedU32(buf + valOff + 4, tiffOrd);
+        }
+    }
+}
+
+void ReadCmt3GammaFromMoovStream(IStream* stream, CrmProbeReport& report)
+{
+    if (!stream)
+        return;
+
+    LARGE_INTEGER zero{};
+    if (FAILED(stream->Seek(zero, STREAM_SEEK_SET, nullptr)))
+        return;
+
+    uint64_t offset = 0;
+    for (int i = 0; i < 16; ++i)
+    {
+        LARGE_INTEGER li{};
+        li.QuadPart = static_cast<LONGLONG>(offset);
+        if (FAILED(stream->Seek(li, STREAM_SEEK_SET, nullptr)))
+            return;
+
+        uint8_t hdr[16]{};
+        if (!ReadExact(stream, hdr, 8))
+            return;
+
+        const uint32_t size32 = ReadBE32(hdr);
+        uint64_t boxSize = size32;
+        uint64_t hdrBytes = 8;
+        if (size32 == 1)
+        {
+            if (!ReadExact(stream, hdr + 8, 8))
+                return;
+            boxSize = ReadBE64(hdr + 8);
+            hdrBytes = 16;
+            if (boxSize < 16)
+                return;
+        }
+        else if (boxSize < 8)
+        {
+            return;
+        }
+
+        if (std::memcmp(hdr + 4, "moov", 4) == 0)
+        {
+            if (boxSize > hdrBytes && boxSize <= 4 * 1024 * 1024)
+            {
+                std::vector<uint8_t> moov(static_cast<size_t>(boxSize - hdrBytes));
+                if (ReadExact(stream, moov.data(), static_cast<ULONG>(moov.size())))
+                {
+                    for (size_t pos = 0; pos + 8 <= moov.size(); ++pos)
+                    {
+                        if (std::memcmp(moov.data() + pos + 4, "CMT3", 4) == 0)
+                        {
+                            const uint32_t cmtSz = ReadBE32(moov.data() + pos);
+                            if (cmtSz >= 24 && pos + cmtSz <= moov.size())
+                            {
+                                ParseCmt3GammaFromBuffer(moov.data() + pos + 8, cmtSz - 8, report);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        if (offset > (std::numeric_limits<uint64_t>::max)() - boxSize)
+            return;
+        offset += boxSize;
+    }
+}
+
 WICBitmapTransformOptions MapExifOrientationToWicTransform(uint16_t exifOrient)
 {
     switch (exifOrient)
@@ -385,6 +515,8 @@ HRESULT ProbeAndDecodeCrmStream(
         outReport.majorBrand = "crx ";
     }
 
+    ReadCmt3GammaFromMoovStream(stream, outReport);
+
     // Heap-allocate LibRaw (~750 KB) so worker threads with 512 KB stacks never overflow.
     auto processor = std::make_unique<LibRaw>(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK);
     auto datastream = std::make_unique<StreamDatastream>(stream);
@@ -443,6 +575,10 @@ HRESULT ProbeAndDecodeCrmStream(
     outReport.flip = sizes.flip;
     outReport.canonQuality = canon.Quality;
     outReport.canonLog = canon.CanonLog;
+    outReport.hasFlatEmbeddedPreview =
+        (outReport.canonLog > 0) ||
+        (outReport.customGammaFlags == 0x8002) ||
+        (outReport.customGammaId == 0x19 || outReport.customGammaId == 0x24 || outReport.customGammaId == 0x26);
     outReport.isoSpeed = other.iso_speed;
     outReport.shutter = other.shutter;
     outReport.aperture = other.aperture;
@@ -477,7 +613,7 @@ HRESULT ProbeAndDecodeCrmStream(
     if (!opts.decodeImage || !outImage)
         return S_OK;
 
-    if (opts.tryEmbeddedThumb)
+    if (opts.tryEmbeddedThumb && !(opts.skipFlatEmbeddedThumb && outReport.hasFlatEmbeddedPreview))
     {
         if (TryDecodeLargestEmbeddedThumb(stream, outReport, *outImage))
         {

@@ -271,7 +271,8 @@ HRESULT STDMETHODCALLTYPE CrmThumbnailProvider::GetThumbnail(UINT cx, HBITMAP* p
         opts.maxFrames = 1;
         opts.halfSize = true;
         opts.decodeImage = true;
-        opts.tryEmbeddedThumb = (tuning.thumbnailMode == 0);
+        opts.tryEmbeddedThumb = (tuning.thumbnailMode == 0 || tuning.thumbnailMode == 2);
+        opts.skipFlatEmbeddedThumb = (tuning.thumbnailMode == 0);
         opts.demosaicQuality = tuning.demosaicQuality;
         opts.highlightMode = tuning.highlightMode;
         opts.noAutoBright = tuning.noAutoBright;

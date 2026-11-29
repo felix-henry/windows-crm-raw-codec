@@ -112,7 +112,7 @@ if ($codecDll) {
 }
 
 Write-Host "=== [3/3] Local .CRM probe/thumbnail smoke & package checks ===" -ForegroundColor Cyan
-$localCrm = Get-ChildItem -Path $RepoRoot -Filter "*.CRM" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+$localCrm = Get-ChildItem -Path (Join-Path $RepoRoot ".local\test_videos"), $RepoRoot -Filter "*.CRM" -File -ErrorAction SilentlyContinue | Select-Object -First 1
 $testThumbExe = Join-Path $BuildBin "test_thumb.exe"
 if ($localCrm -and (Test-Path $probeExe)) {
     $tmpOut = Join-Path $env:TEMP "CRMProbeSmoke_$([Guid]::NewGuid().ToString('N')).png"

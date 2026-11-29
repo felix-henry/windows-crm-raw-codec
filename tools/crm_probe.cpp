@@ -74,15 +74,18 @@ const char* CanonQualityLabel(short q)
     }
 }
 
-const char* CanonLogLabel(int clog)
+const char* CustomPictureGammaLabel(const CrmProbeReport& r)
 {
-    switch (clog)
+    switch (r.customGammaId)
     {
-    case 0: return "Off (0)";
-    case 1: return "CLog V1 (1)";
-    case 2: return "CLog V2 (2)";
-    case 3: return "CLog V3 (3)";
-    default: return "Unknown";
+    case 0x00: return (r.customGammaFlags == 0x8002) ? "Canon Log" : "Normal";
+    case 0x10: return "BT.709 Standard";
+    case 0x19: return "Canon Log 2 (CLog2)";
+    case 0x24: return "Canon Log 3 (CLog3)";
+    case 0x26: return "HDR PQ";
+    case 0x27: return "HDR HLG";
+    case 0x2E: return "Canon 709";
+    default: return (r.customGammaFlags == 0x8002) ? "Canon Log (Unknown ID)" : "Unknown";
     }
 }
 
@@ -226,7 +229,12 @@ int wmain(int argc, wchar_t** argv)
         std::printf("Raw / Image Size     : %u x %u (raw %u x %u, out %u x %u, colors=%d, flip=%d)\n",
                     r.width, r.height, r.rawWidth, r.rawHeight, r.outWidth, r.outHeight, r.colors, r.flip);
         std::printf("Canon Quality        : %s\n", CanonQualityLabel(r.canonQuality));
-        std::printf("Canon Log            : %s\n", CanonLogLabel(r.canonLog));
+        std::printf("Canon Log / Gamma    : %s (CanonLog=%d, 0x4032=0x%X, 0x4041=0x%X%s)\n",
+                    CustomPictureGammaLabel(r),
+                    r.canonLog,
+                    r.customGammaId,
+                    r.customGammaFlags,
+                    r.hasFlatEmbeddedPreview ? ", flat PRVW" : "");
         std::printf("Exposure             : ISO %.0f, 1/%.1f s, f/%.1f, %.1f mm\n",
                     r.isoSpeed,
                     (r.shutter > 0.0f) ? (1.0f / r.shutter) : 0.0f,
