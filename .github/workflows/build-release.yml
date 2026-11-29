@@ -16,11 +16,84 @@ jobs:
     name: Checks
     runs-on: windows-latest
     outputs:
-      has_build: ${{ steps.detect.outputs.has_build }}
+      should_build: ${{ steps.changes.outputs.should_build }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed files & build requirement
+        id: changes
+        shell: pwsh
+        run: |
+          $hasBuild = (Test-Path ".\CMakeLists.txt") -and (Test-Path ".\scripts\build.ps1")
+          if (-not $hasBuild) {
+            Write-Host "Build configuration missing; setting should_build=false."
+            "should_build=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            exit 0
+          }
+
+          $ref = "${{ github.ref }}"
+          $eventName = "${{ github.event_name }}"
+          if ($eventName -eq "workflow_dispatch" -or $ref -like "refs/tags/v*") {
+            Write-Host "Build required ($eventName / $ref)."
+            "should_build=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            exit 0
+          }
+
+          $changed = @()
+          $gitOk = $false
+          if ($eventName -eq "pull_request") {
+            $baseSha = "${{ github.event.pull_request.base.sha }}"
+            $headSha = "${{ github.event.pull_request.head.sha }}"
+            if ($baseSha -and $headSha) {
+              $changed = @(git -c core.quotePath=false diff --name-only "$baseSha...$headSha" 2>$null)
+              if ($LASTEXITCODE -ne 0) {
+                $changed = @(git -c core.quotePath=false diff --name-only "$baseSha" "$headSha" 2>$null)
+              }
+              $gitOk = ($LASTEXITCODE -eq 0)
+            }
+          } elseif ($eventName -eq "push") {
+            $beforeSha = "${{ github.event.before }}"
+            $headSha = "${{ github.sha }}"
+            if ($beforeSha -and $beforeSha -notmatch '^0+$') {
+              git cat-file -e "$beforeSha^{commit}" 2>$null
+              if ($LASTEXITCODE -eq 0) {
+                $changed = @(git -c core.quotePath=false diff --name-only "$beforeSha" "$headSha" 2>$null)
+                $gitOk = ($LASTEXITCODE -eq 0)
+              }
+            }
+          }
+
+          if (-not $gitOk -or $changed.Count -eq 0) {
+            Write-Host "Changed file range unavailable or empty; defaulting should_build=true."
+            "should_build=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            exit 0
+          }
+
+          $docsOnlyPattern = '^([^/]+\.md|docs/.+\.(md|jpg|jpeg|png|webp|gif|svg)|LICENSE|\.gitignore|\.gitattributes)$'
+          $nonDocs = @()
+          foreach ($file in $changed) {
+            $norm = ($file -replace '\\', '/').Trim()
+            if (-not $norm) { continue }
+            if ($norm -notmatch $docsOnlyPattern) {
+              $nonDocs += $norm
+            }
+          }
+
+          Write-Host "Changed files:"
+          $changed | ForEach-Object { Write-Host "  - $_" }
+
+          if ($nonDocs.Count -gt 0) {
+            Write-Host "Non-docs files changed -> should_build=true:"
+            $nonDocs | ForEach-Object { Write-Host "  * $_" }
+            "should_build=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            Write-Host "Only docs/images changed -> skipping Build & Test (should_build=false)."
+            "should_build=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
 
       - name: Run PowerShell AST & RELEASES.md checks
         shell: pwsh
@@ -38,17 +111,10 @@ jobs:
           }
           powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test_releases.ps1
 
-      - name: Detect build configuration
-        id: detect
-        shell: pwsh
-        run: |
-          $hasBuild = (Test-Path ".\CMakeLists.txt") -and (Test-Path ".\scripts\build.ps1")
-          "has_build=$($hasBuild.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
   build:
     name: Build (${{ matrix.arch }})
     needs: checks
-    if: needs.checks.outputs.has_build == 'true'
+    if: needs.checks.outputs.should_build == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
