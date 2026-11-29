@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds LibRaw (OpenMP) and CRMCodec targets (crm_probe.exe; CRMThumbnailProvider.dll & installers follow).
+    Builds LibRaw (OpenMP) and CRMCodec targets (CRMThumbnailProvider.dll, crm_probe.exe, test_thumb.exe).
 .PARAMETER LibRawPath
     Optional path to an existing LibRaw checkout (default: third_party\LibRaw).
 .PARAMETER Arch
@@ -94,8 +94,8 @@ $binDir = Join-Path $buildDir "bin"
 Write-Host "   Build succeeded ($Arch): $binDir" -ForegroundColor Green
 
 if ($Package) {
-    $dllPresent = @(Get-ChildItem -Path $binDir -Filter "CRM*.dll" -ErrorAction SilentlyContinue).Count -gt 0
-    if (-not $dllPresent) {
-        Write-Host "   Packaging skipped (probe-only build)." -ForegroundColor Gray
+    $setupExe = Get-ChildItem -Path $binDir -Filter "Setup*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $setupExe) {
+        Write-Host "   Packaging skipped (Setup/ZIP installer targets pending)." -ForegroundColor Gray
     }
 }

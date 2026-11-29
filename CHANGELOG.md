@@ -5,6 +5,10 @@ For short, plain-English release notes used automatically on GitHub Releases (`v
 
 ## Unreleased
 
+- **Container Metadata Hardening, Visual Verification & CI Docs-Skip**:
+  - Hardened `ReadCmt3GammaFromMoovStream` with explicit TIFF byte-order/magic (`II*\0` / `MM\0*`) validation and extracted `TryDecodeAnyEmbeddedThumb` so auto mode (`ThumbnailMode = 0`) gracefully falls back to embedded `PRVW`/`THMB` JPEGs if `unpack()`/`dcraw_process()` fails on an unsupported Cinema EOS body.
+  - Updated `crm_probe.exe` usage string (`[--half|--full|--thumb]`), cleaned up stale placeholder messaging from `scripts/build.ps1`, and verified live Windows Shell `IShellItemImageFactory` plus all 29 EOS R6 Mark III clips.
+  - Added docs-only change detection (`fetch-depth: 0`) in `.github/workflows/build-release.yml` so pure docs/image commits run `Checks` without redundant x64/ARM64 LibRaw builds.
 - **Auto-Detection of `CLog2` / `CLog3` / `PQ` Flat Previews (`CMT3` `0x4032` & `0x4041`)**:
   - Verified all 29 EOS R6 Mark III `.CRM` test clips across `Normal`, `Canon 709`, `CLog2`, `CLog3`, `PQ`, `HLG`, and `BT.709 Standard` (`24p`/`25p`, `StandardRaw`/`LightRaw`, Open Gate ON & OFF).
   - Discovered that EOS R6 Mark III stores the active Custom Picture / Log / HDR profile in `CMT3` tags `0x4032` (`0x19`=CLog2, `0x24`=CLog3, `0x26`=PQ, `0x27`=HLG, `0x2E`=Canon 709, `0x10`=BT.709) and `0x4041` (`0x8002`=CLog, `2`=HDR, `1`=SDR), while `imCanon.CanonLog` (`0x4026`) remains `0`.

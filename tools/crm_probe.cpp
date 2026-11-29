@@ -118,7 +118,7 @@ DWORD WINAPI RunProbeWorker(LPVOID param)
 
 void PrintUsage()
 {
-    std::printf("Usage: crm_probe.exe <input.CRM> [--out <frame.png>] [--frame N] [--maxframes N] [--full] [--thumb] [--low-stack]\n");
+    std::printf("Usage: crm_probe.exe <input.CRM> [--out <frame.png>] [--frame N] [--maxframes N] [--half|--full|--thumb] [--low-stack]\n");
 }
 } // namespace
 

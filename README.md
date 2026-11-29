@@ -2,17 +2,32 @@
 
 Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema RAW Light)** files across **4K to 8K** (including **Canon EOS R6 Mark III**, EOS C50, R5 / R5 C / R5 Mark II, R1, R3, C80, C400, C70, C200, C300 Mark III, and C500 Mark II), powered by **LibRaw**.
 
-> **Status:** Early development (`pre-v1.0` — no public releases published yet).
+> **Status:** Active pre-1.0 development (`v0.1.0` pre-release — `CRMThumbnailProvider.dll` and `crm_probe.exe` working; installers & `v1.0.0` release pending).
 
 ---
 
 ## Architecture Notes
 
-- **Container & Bitstream:** Canon `.CRM` uses an ISO-BMFF (`ftypcrx `) container with Canon's proprietary CRX RAW compression—closely related to `.CR3`, extended for multi-frame Cinema RAW Light tracks and large video files (> 2 GB).
-- **Clean Coexistence with `.CR3`:** Registered exclusively on the `.crm` extension (`IThumbnailProvider`) rather than global `ftypcrx ` WIC pattern matching, avoiding conflicts with [windows-cr3-raw-codec](https://github.com/felix-henry/windows-cr3-raw-codec).
-- **Color Pipeline:** Proper handling of Cinema Gamut / Canon Log (CLog2 / CLog3) metadata and conversion for accurate Windows previews.
-- **Explorer Thread-Stack Safety:** All `LibRaw` instances are heap-allocated to stay safe inside Windows Explorer worker threads (e.g. 512 KB stacks).
-- **Large-File Efficiency:** Header/offset parsing reads only container metadata (`moov`/frame offsets) rather than buffering multi-gigabyte video clips into memory.
+- **Container & Bitstream:** Canon `.CRM` uses an ISO-BMFF (`ftypcrx `) container with Canon's proprietary CRX RAW compression—closely related to `.CR3`, extended for multi-frame Cinema RAW Light tracks and multi-gigabyte video files (`> 4 GB` 64-bit offsets).
+- **Clean Coexistence with `.CR3`:** Registered exclusively on the `.crm` extension (`IThumbnailProvider`, `PerceivedType = video`) rather than global `ftypcrx ` WIC pattern matching, avoiding conflicts with [windows-cr3-raw-codec](https://github.com/felix-henry/windows-cr3-raw-codec) or Windows Photos.
+- **Smart Color Pipeline (`CMT3` Log/HDR + Instant Fast Path):** Uses fast embedded `PRVW`/`THMB` JPEGs (`~1–3 ms`) for standard profiles (`Normal`, `Canon 709`, `BT.709 Standard`, `HLG`), and inspects `CMT3` tags (`0x4032` / `0x4041`) directly in `moov` to decode `CLog2`, `CLog3`, and `PQ` clips from linear CRX RAW (with embedded JPEG fallback on Cinema EOS bodies lacking full RAW matrix support).
+- **Explorer Thread-Stack Safety:** `LibRaw` and working buffers are always heap-allocated (`std::make_unique`) and verified in CI (`0` stack frames `>= 4096` bytes) to stay safe inside Windows Explorer's 512 KB worker stacks.
+- **Large-File Efficiency:** Combines a 4 × 64 KB `IStream` LRU cache with `LIBRAW_RAWOPTIONS_CR3_DYNAMIC_FRAME_LIMIT` (`cr3_maxframes = 1` for thumbnails) so multi-gigabyte clips open in ~1 ms without scanning the full sample table.
+
+---
+
+## Building & Testing Locally
+
+```powershell
+# Build LibRaw (OpenMP) + CRMThumbnailProvider.dll, crm_probe.exe, test_thumb.exe
+powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
+
+# Register per-user Shell thumbnail handler without Admin rights
+regsvr32 /s /n /i:user .\build\bin\CRMThumbnailProvider.dll
+
+# Run PowerShell AST, stack-frame audit (< 4096 bytes), and probe/thumbnail smoke checks
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run_tests.ps1
+```
 
 ---
 
@@ -34,7 +49,9 @@ Designed generically across all **Canon `.CRM` (Cinema RAW Light — HQ / ST / L
 
 ## Docs & Release History
 
+- **[Wiki](https://github.com/felix-henry/windows-crm-raw-codec/wiki)** — Registry tuning, architecture, build instructions, and troubleshooting
 - **[Release Notes](RELEASES.md)** — Short summaries of each version *(or full technical notes in [CHANGELOG.md](CHANGELOG.md))*
+- **Privacy & Sample Policy:** No private `.CRM` test recordings or rendered frame previews from private footage are stored in or committed to this repository; any public preview images will only use explicitly approved CC0 / public-domain samples.
 
 ---
 

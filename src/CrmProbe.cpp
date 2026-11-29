@@ -170,8 +170,15 @@ void ReadCmt3GammaFromMoovStream(IStream* stream, CrmProbeReport& report)
                             const uint32_t cmtSz = ReadBE32(moov.data() + pos);
                             if (cmtSz >= 24 && pos + cmtSz <= moov.size())
                             {
-                                ParseCmt3GammaFromBuffer(moov.data() + pos + 8, cmtSz - 8, report);
-                                return;
+                                const uint8_t* payload = moov.data() + pos + 8;
+                                const bool isTiff =
+                                    (payload[0] == 'I' && payload[1] == 'I' && payload[2] == 0x2A && payload[3] == 0x00) ||
+                                    (payload[0] == 'M' && payload[1] == 'M' && payload[2] == 0x00 && payload[3] == 0x2A);
+                                if (isTiff)
+                                {
+                                    ParseCmt3GammaFromBuffer(payload, cmtSz - 8, report);
+                                    return;
+                                }
                             }
                         }
                     }
@@ -420,6 +427,31 @@ bool TryDecodeLargestEmbeddedThumb(IStream* stream, const CrmProbeReport& report
     return DecodeJpegThumbToBGR24(jpegBytes.data(), jpegBytes.size(), flip, outImage);
 }
 
+bool TryDecodeAnyEmbeddedThumb(
+    IStream* stream,
+    LibRaw& processor,
+    const CrmProbeReport& report,
+    CrmImageBGR24& outImage)
+{
+    if (TryDecodeLargestEmbeddedThumb(stream, report, outImage))
+        return true;
+
+    if (processor.unpack_thumb() == LIBRAW_SUCCESS)
+    {
+        int err = 0;
+        libraw_processed_image_t* thumb = processor.dcraw_make_mem_thumb(&err);
+        if (thumb)
+        {
+            const bool decoded = (thumb->type == LIBRAW_IMAGE_JPEG && thumb->data_size > 0) &&
+                                 DecodeJpegThumbToBGR24(thumb->data, thumb->data_size, report.flip, outImage);
+            LibRaw::dcraw_clear_mem(thumb);
+            if (decoded)
+                return true;
+        }
+    }
+    return false;
+}
+
 bool CopyMemImageToBGR24(const libraw_processed_image_t& img, CrmImageBGR24& outImage)
 {
     if (img.type != LIBRAW_IMAGE_BITMAP || img.bits != 8 || img.width == 0 || img.height == 0)
@@ -615,26 +647,10 @@ HRESULT ProbeAndDecodeCrmStream(
 
     if (opts.tryEmbeddedThumb && !(opts.skipFlatEmbeddedThumb && outReport.hasFlatEmbeddedPreview))
     {
-        if (TryDecodeLargestEmbeddedThumb(stream, outReport, *outImage))
+        if (TryDecodeAnyEmbeddedThumb(stream, *processor, outReport, *outImage))
         {
             processor->recycle();
             return S_OK;
-        }
-        if (processor->unpack_thumb() == LIBRAW_SUCCESS)
-        {
-            int err = 0;
-            libraw_processed_image_t* thumb = processor->dcraw_make_mem_thumb(&err);
-            if (thumb)
-            {
-                const bool decoded = (thumb->type == LIBRAW_IMAGE_JPEG && thumb->data_size > 0) &&
-                                     DecodeJpegThumbToBGR24(thumb->data, thumb->data_size, outReport.flip, *outImage);
-                LibRaw::dcraw_clear_mem(thumb);
-                if (decoded)
-                {
-                    processor->recycle();
-                    return S_OK;
-                }
-            }
         }
     }
 
@@ -643,14 +659,28 @@ HRESULT ProbeAndDecodeCrmStream(
     QueryPerformanceCounter(&t1);
     outReport.unpackMs = ElapsedMs(t0, t1, freq);
     if (outReport.librawUnpackRc != LIBRAW_SUCCESS)
+    {
+        if (opts.tryEmbeddedThumb && TryDecodeAnyEmbeddedThumb(stream, *processor, outReport, *outImage))
+        {
+            processor->recycle();
+            return S_OK;
+        }
         return E_FAIL;
+    }
 
     QueryPerformanceCounter(&t0);
     outReport.librawProcessRc = processor->dcraw_process();
     QueryPerformanceCounter(&t1);
     outReport.processMs = ElapsedMs(t0, t1, freq);
     if (outReport.librawProcessRc != LIBRAW_SUCCESS)
+    {
+        if (opts.tryEmbeddedThumb && TryDecodeAnyEmbeddedThumb(stream, *processor, outReport, *outImage))
+        {
+            processor->recycle();
+            return S_OK;
+        }
         return E_FAIL;
+    }
 
     processor->get_mem_image_format(&outW, &outH, &outColors, &outBps);
     if (outW <= 0 || outH <= 0 || outBps != 8)
