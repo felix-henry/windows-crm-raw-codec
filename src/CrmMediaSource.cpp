@@ -52,6 +52,20 @@ HRESULT BuildVideoStreamDescriptor(const CrmContainerInfo& info, IMFStreamDescri
         hr = mt->SetUINT32(CRM_MT_GAMMA_ID, info.gamma.customGammaId);
     if (SUCCEEDED(hr))
         hr = mt->SetUINT32(CRM_MT_GAMMA_FLAGS, info.gamma.customGammaFlags);
+    if (SUCCEEDED(hr) && !v.singleFrameTemplate.empty())
+    {
+        hr = mt->SetBlob(
+            CRM_MT_CRX_TEMPLATE,
+            v.singleFrameTemplate.data(),
+            static_cast<UINT32>(v.singleFrameTemplate.size()));
+        if (SUCCEEDED(hr))
+        {
+            const UINT64 packedPatch =
+                (static_cast<UINT64>(v.templateStszSizeOffset) << 32) |
+                static_cast<UINT64>(v.templateMdatSizeOffset);
+            hr = mt->SetUINT64(CRM_MT_CRX_PATCH_OFFSETS, packedPatch);
+        }
+    }
 
     IMFStreamDescriptor* sd = nullptr;
     if (SUCCEEDED(hr))

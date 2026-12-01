@@ -35,6 +35,9 @@ struct CrmVideoTrackInfo
     std::string fourcc;
     std::vector<uint8_t> cmp1Box;
     std::vector<uint8_t> iad1Box;
+    std::vector<uint8_t> singleFrameTemplate;
+    uint32_t templateStszSizeOffset = 0;
+    uint32_t templateMdatSizeOffset = 0;
     std::vector<CrmVideoFrameEntry> frames;
 };
 

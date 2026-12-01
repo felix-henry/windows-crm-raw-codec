@@ -8,72 +8,20 @@
 #include <new>
 #include <string>
 #include "Guid.h"
+#include "DllLoadUtil.h"
 #include "ClassFactory.h"
 #include "Registry.h"
 
 namespace
 {
 HMODULE g_moduleHandle = nullptr;
-std::mutex g_librawLoadMutex;
-HMODULE g_vcompHandle = nullptr;
-std::atomic<HMODULE> g_librawHandle{nullptr};
+crm::dll::SiblingLibRawLoader g_librawLoader;
 std::atomic<LONG> g_moduleRefCount{0};
-
-std::wstring GetCurrentModuleDir()
-{
-    if (!g_moduleHandle)
-        return {};
-
-    std::wstring path(MAX_PATH, L'\0');
-    for (;;)
-    {
-        const DWORD len = GetModuleFileNameW(g_moduleHandle, path.data(), static_cast<DWORD>(path.size()));
-        if (len == 0)
-            return {};
-        if (len < path.size() - 1)
-        {
-            path.resize(len);
-            break;
-        }
-        if (path.size() >= 32768)
-            return {};
-        path.resize(path.size() * 2);
-    }
-
-    const size_t slash = path.find_last_of(L"\\/");
-    return (slash == std::wstring::npos) ? std::wstring{} : path.substr(0, slash + 1);
-}
 } // namespace
 
 bool EnsureLibRawLoaded()
 {
-    if (g_librawHandle.load(std::memory_order_acquire) != nullptr)
-        return true;
-
-    std::lock_guard<std::mutex> lock(g_librawLoadMutex);
-    if (g_librawHandle.load(std::memory_order_relaxed) != nullptr)
-        return true;
-
-    const std::wstring dir = GetCurrentModuleDir();
-    if (!dir.empty())
-    {
-        constexpr DWORD kSafeLoadFlags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
-        if (!g_vcompHandle)
-        {
-            const std::wstring vcompPath = dir + L"vcomp140.dll";
-            g_vcompHandle = LoadLibraryExW(vcompPath.c_str(), nullptr, kSafeLoadFlags);
-        }
-
-        const std::wstring librawPath = dir + L"libraw.dll";
-        HMODULE mod = LoadLibraryExW(librawPath.c_str(), nullptr, kSafeLoadFlags);
-        if (mod)
-        {
-            g_librawHandle.store(mod, std::memory_order_release);
-            return true;
-        }
-    }
-
-    return false;
+    return g_librawLoader.EnsureLoaded(g_moduleHandle);
 }
 
 void ModuleAddRef()

@@ -1,0 +1,31 @@
+#include <winver.h>
+#include "Version.h"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION CRM_VER_MAJOR,CRM_VER_MINOR,CRM_VER_PATCH,0
+ PRODUCTVERSION CRM_VER_MAJOR,CRM_VER_MINOR,CRM_VER_PATCH,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "CRM Codec Project"
+            VALUE "FileDescription", "Canon CRM Cinema RAW Light Video Decoder MFT"
+            VALUE "FileVersion", CRM_VER_STR_A
+            VALUE "InternalName", "CRMVideoDecoder"
+            VALUE "LegalCopyright", "MIT License (LibRaw LGPL 2.1 / CDDL 1.0)"
+            VALUE "OriginalFilename", "CRMVideoDecoder.dll"
+            VALUE "ProductName", "Canon CRM Cinema RAW Light Codec"
+            VALUE "ProductVersion", CRM_VER_STR_A
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

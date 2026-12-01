@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CRMCodec VERSION 0.2.0 LANGUAGES CXX RC)
+project(CRMCodec VERSION 0.3.0 LANGUAGES CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "CRMCodec only supports Windows.")
@@ -150,6 +150,8 @@ add_executable(crm_probe
     src/CrmProbe.h
     src/CrmDemuxer.cpp
     src/CrmDemuxer.h
+    src/CrmFrameDecoder.cpp
+    src/CrmFrameDecoder.h
     src/CrmIsoBmff.h
     src/StreamDatastream.cpp
     src/StreamDatastream.h
@@ -184,6 +186,7 @@ target_compile_options(crm_probe PRIVATE
     /W4
     /EHsc
     /utf-8
+    /openmp
 )
 
 target_link_libraries(crm_probe PRIVATE
@@ -192,6 +195,7 @@ target_link_libraries(crm_probe PRIVATE
     windowscodecs
     ole32
     shlwapi
+    psapi
 )
 
 target_link_options(crm_probe PRIVATE
@@ -342,6 +346,113 @@ target_compile_options(test_mf_source PRIVATE
 )
 
 target_link_libraries(test_mf_source PRIVATE
+    mfplat
+    mfuuid
+    mf
+    ole32
+    shlwapi
+)
+
+# ----------------------------------------------------------------------------
+# CRMVideoDecoder.dll - Media Foundation CRX Video Decoder MFT (.crm)
+# ----------------------------------------------------------------------------
+add_library(CRMVideoDecoder SHARED
+    src/CrmVideoDecoderDll.cpp
+    src/CrmVideoDecoderMft.cpp
+    src/CrmVideoDecoderMft.h
+    src/CrmFrameDecoder.cpp
+    src/CrmFrameDecoder.h
+    src/CrmIsoBmff.h
+    src/DllLoadUtil.h
+    src/VideoDecoderRegistry.cpp
+    src/VideoDecoderRegistry.h
+    src/RegUtil.h
+    src/Guid.h
+    src/Version.h
+    src/CrmVideoDecoder.def
+    src/CrmVideoDecoder.rc
+)
+
+set_target_properties(CRMVideoDecoder PROPERTIES
+    OUTPUT_NAME "CRMVideoDecoder"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+)
+
+target_compile_definitions(CRMVideoDecoder PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    CRM_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+    CRM_VER_MINOR=${PROJECT_VERSION_MINOR}
+    CRM_VER_PATCH=${PROJECT_VERSION_PATCH}
+)
+
+target_compile_options(CRMVideoDecoder PRIVATE
+    /W4
+    /EHsc
+    /utf-8
+    /openmp
+)
+
+target_link_libraries(CRMVideoDecoder PRIVATE
+    LibRaw::LibRaw
+    delayimp
+    mfplat
+    mfuuid
+    mf
+    ole32
+    advapi32
+)
+
+target_link_options(CRMVideoDecoder PRIVATE
+    "/DELAYLOAD:libraw.dll"
+)
+
+# ----------------------------------------------------------------------------
+# test_mf_decoder.exe - CRMMediaSource -> CRMVideoDecoder MFT pipeline CLI
+# ----------------------------------------------------------------------------
+add_executable(test_mf_decoder
+    tools/test_mf_decoder.cpp
+    tools/Tools.rc
+    src/ComUtil.h
+    src/Guid.h
+    src/Version.h
+)
+
+set_target_properties(test_mf_decoder PROPERTIES
+    OUTPUT_NAME "test_mf_decoder"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+if(CRM_STATIC_CRT_TOOLS)
+    set_property(TARGET test_mf_decoder PROPERTY
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+target_compile_definitions(test_mf_decoder PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    CRM_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+    CRM_VER_MINOR=${PROJECT_VERSION_MINOR}
+    CRM_VER_PATCH=${PROJECT_VERSION_PATCH}
+    CRM_TOOL_DESC="Canon CRM Video Decoder MFT Verification CLI"
+    CRM_TOOL_INTERNAL="test_mf_decoder"
+    CRM_TOOL_FILENAME="test_mf_decoder.exe"
+)
+
+target_compile_options(test_mf_decoder PRIVATE
+    /W4
+    /EHsc
+    /utf-8
+)
+
+target_link_libraries(test_mf_decoder PRIVATE
+    windowscodecs
     mfplat
     mfuuid
     mf

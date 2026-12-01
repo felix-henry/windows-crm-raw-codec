@@ -3,6 +3,14 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
+## v0.3.0
+
+- **Video-Decoder MFT (`CRMVideoDecoder.dll`), Zero-Reopen Frame Template & Multi-Thread Ring Buffer**:
+  - Updated `CrmDemuxer::BuildSingleFrameCrxTemplate` and `BuildVideoStreamDescriptor` (`src/CrmDemuxer.*`, `src/CrmMediaSource.cpp`, `src/Guid.h`) to attach a reusable single-frame ISO-BMFF template (`ftyp` + trimmed `moov` with single-sample `vide` and `meta`/`CTMD` tracks + embedded frame-0 `CTMD` metadata + 64-bit `mdat` header) via `CRM_MT_CRX_TEMPLATE` and `CRM_MT_CRX_PATCH_OFFSETS`, avoiding container re-parsing (`~0.7–1.6 ms` open latency) while preserving camera white balance (`cam_mul`), black levels (`cblack[6+]`), and `Quality` metadata across `StandardRaw` and `LightRaw`.
+  - Added `src/CrmFrameDecoder.h` / `src/CrmFrameDecoder.cpp` (`CrmWorkerDecoder` + `CrmFrameAheadPool` + `TemplateFrameDatastream`) decoding unpacked 16-bit Bayer `rawdata.raw_image` directly to `NV12`, `P010`, and `RGB32` across `Full` (`1/1`), `Half` (`1/2`), and `Quarter` (`1/4`) proxy scales using per-channel black-level folding, `Quality == 130` `LightRaw` WB handling, `rgb_cam` matrix transformation, and 4096-entry gamma LUTs with OpenMP (`omp_set_nested(0)` under multi-worker pooling) and configurable thread/proxy tuning (`PlaybackQuality`, `DecoderThreads` in `HKCU`/`HKLM\SOFTWARE\CRMCodec`).
+  - Added `CRMVideoDecoder.dll` (`src/CrmVideoDecoderMft.*`, `src/VideoDecoderRegistry.*`, `src/CrmVideoDecoderDll.cpp`, `src/CrmVideoDecoder.def`, `src/CrmVideoDecoder.rc`) implementing `IMFTransform` (`MFVideoFormat_CCRX` → `MFVideoFormat_NV12`, `MFVideoFormat_P010`, `MFVideoFormat_RGB32`) with `/DELAYLOAD:libraw.dll` (via shared `src/DllLoadUtil.h`), `MFTRegister` / `MFTUnregister` (`MFT_CATEGORY_VIDEO_DECODER`), and clean `FLUSH`/`DRAIN`/`SetOutputType` state resets.
+  - Added `crm_probe.exe --bench` (`--bench-frames`, `--proxy full|half|quarter`, `--fmt nv12|p010|rgb32`, `--threads`) and `tools/test_mf_decoder.cpp` (`test_mf_decoder.exe`) integrated into `tests/run_tests.ps1` (stack-frame audits `0 frames >= 4096 bytes`, `256 KB` low-stack contract + corrupt-frame tests, multi-format `NV12`/`P010`/`RGB32` + seek/flush pipeline checks, PNG export verification, and `--bench` smoke validation).
+
 ## v0.2.0
 
 - **Streaming ISO-BMFF Demuxer & `CRMMediaSource.dll` (COM Media Foundation Source)**:

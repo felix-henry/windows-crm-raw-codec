@@ -3,6 +3,15 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v0.3.0
+
+Milestone pre-release adding the Media Foundation video-decoder MFT (`CRMVideoDecoder.dll`) with zero-reopen CRX template streaming, multi-threaded frame-ahead buffering, proxy scaling, and benchmark diagnostics.
+
+### 🎞️ Video Decoder MFT & Ring-Buffer Performance
+- **`CRMVideoDecoder.dll` (`IMFTransform`):** Decodes private `MFVideoFormat_CCRX` frames from `CRMMediaSource.dll` directly into standard `NV12`, `P010` (10-bit), and `RGB32` formats, with `PlaybackQuality` (`Full` / `Half` / `Quarter`) and `DecoderThreads` tuning under `HKCU`/`HKLM\SOFTWARE\CRMCodec`.
+- **Zero-Reopen Single-Frame Template with `CTMD`:** Reuses a prebuilt container header + embedded frame-0 `CTMD` metadata per worker, patching only 12 bytes per frame (`~0.7–1.6 ms` open latency) while keeping camera white balance (`StandardRaw` vs. `LightRaw`) and black levels intact.
+- **Direct Bayer Converter & Benchmark Mode:** Skips slow `dcraw_process()` via direct Bayer-to-YUV/RGB scaling + OpenMP worker ring buffering, and adds `crm_probe.exe --bench` plus `test_mf_decoder.exe` pipeline/contract verification.
+
 ## v0.2.0
 
 Milestone pre-release introducing the streaming ISO-BMFF container demuxer (`CrmDemuxer`) and Media Foundation byte-stream source (`CRMMediaSource.dll`), laying the foundation for native `.CRM` video & audio playback alongside Windows Explorer thumbnails.

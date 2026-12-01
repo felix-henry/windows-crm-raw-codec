@@ -115,6 +115,298 @@ bool FindDirectChild(const uint8_t* buf, size_t start, size_t end, uint32_t targ
     return false;
 }
 
+void WriteBE32At(std::vector<uint8_t>& buf, size_t offset, uint32_t v)
+{
+    buf[offset + 0] = static_cast<uint8_t>((v >> 24) & 0xFF);
+    buf[offset + 1] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    buf[offset + 2] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    buf[offset + 3] = static_cast<uint8_t>(v & 0xFF);
+}
+
+void WriteBE64At(std::vector<uint8_t>& buf, size_t offset, uint64_t v)
+{
+    WriteBE32At(buf, offset, static_cast<uint32_t>(v >> 32));
+    WriteBE32At(buf, offset + 4, static_cast<uint32_t>(v & 0xFFFFFFFFu));
+}
+
+void AppendBE32Vec(std::vector<uint8_t>& buf, uint32_t v)
+{
+    const size_t off = buf.size();
+    buf.resize(off + 4);
+    WriteBE32At(buf, off, v);
+}
+
+void AppendBE64Vec(std::vector<uint8_t>& buf, uint64_t v)
+{
+    const size_t off = buf.size();
+    buf.resize(off + 8);
+    WriteBE64At(buf, off, v);
+}
+
+bool RebuildSingleFrameStbl(
+    const uint8_t* srcBuf,
+    const BoxSlice& srcStbl,
+    std::vector<uint8_t>& outStbl,
+    uint32_t& outRelStszOff,
+    uint32_t& outRelCo64Off)
+{
+    BoxSlice stsd{};
+    if (!FindDirectChild(srcBuf, srcStbl.payloadStart(), srcStbl.end, MakeFourCC('s', 't', 's', 'd'), stsd))
+        return false;
+
+    outStbl.clear();
+    AppendBE32Vec(outStbl, 0); // stbl size placeholder
+    AppendBE32Vec(outStbl, MakeFourCC('s', 't', 'b', 'l'));
+
+    // Preserve stsd (CRAW + CMP1 + CDI1/IAD1) verbatim
+    outStbl.insert(outStbl.end(), srcBuf + stsd.start, srcBuf + stsd.end);
+
+    // 1-sample stts
+    AppendBE32Vec(outStbl, 24u);
+    AppendBE32Vec(outStbl, MakeFourCC('s', 't', 't', 's'));
+    AppendBE32Vec(outStbl, 0u);
+    AppendBE32Vec(outStbl, 1u);
+    AppendBE32Vec(outStbl, 1u);
+    AppendBE32Vec(outStbl, 1000u);
+
+    // 1-sample stsc
+    AppendBE32Vec(outStbl, 28u);
+    AppendBE32Vec(outStbl, MakeFourCC('s', 't', 's', 'c'));
+    AppendBE32Vec(outStbl, 0u);
+    AppendBE32Vec(outStbl, 1u);
+    AppendBE32Vec(outStbl, 1u);
+    AppendBE32Vec(outStbl, 1u);
+    AppendBE32Vec(outStbl, 1u);
+
+    // 1-sample stsz (variable entry[0] patched per frame)
+    AppendBE32Vec(outStbl, 24u);
+    AppendBE32Vec(outStbl, MakeFourCC('s', 't', 's', 'z'));
+    AppendBE32Vec(outStbl, 0u);
+    AppendBE32Vec(outStbl, 0u);
+    AppendBE32Vec(outStbl, 1u);
+    outRelStszOff = static_cast<uint32_t>(outStbl.size());
+    AppendBE32Vec(outStbl, 0u);
+
+    // 1-entry co64 pointing directly past the mdat header
+    AppendBE32Vec(outStbl, 24u);
+    AppendBE32Vec(outStbl, MakeFourCC('c', 'o', '6', '4'));
+    AppendBE32Vec(outStbl, 0u);
+    AppendBE32Vec(outStbl, 1u);
+    outRelCo64Off = static_cast<uint32_t>(outStbl.size());
+    AppendBE64Vec(outStbl, 0ULL);
+
+    WriteBE32At(outStbl, 0, static_cast<uint32_t>(outStbl.size()));
+    return true;
+}
+
+bool RebuildVideoTrakSingleFrame(
+    const uint8_t* moovBuf,
+    const BoxSlice& srcTrak,
+    std::vector<uint8_t>& outTrak,
+    uint32_t& outRelStszOff,
+    uint32_t& outRelCo64Off)
+{
+    BoxSlice mdia{}, minf{}, stbl{};
+    if (!FindDirectChild(moovBuf, srcTrak.payloadStart(), srcTrak.end, MakeFourCC('m', 'd', 'i', 'a'), mdia) ||
+        !FindDirectChild(moovBuf, mdia.payloadStart(), mdia.end, MakeFourCC('m', 'i', 'n', 'f'), minf) ||
+        !FindDirectChild(moovBuf, minf.payloadStart(), minf.end, MakeFourCC('s', 't', 'b', 'l'), stbl))
+    {
+        return false;
+    }
+
+    std::vector<uint8_t> newStbl;
+    uint32_t stblStsz = 0, stblCo64 = 0;
+    if (!RebuildSingleFrameStbl(moovBuf, stbl, newStbl, stblStsz, stblCo64))
+        return false;
+
+    std::vector<uint8_t> newMinf;
+    AppendBE32Vec(newMinf, 0);
+    AppendBE32Vec(newMinf, MakeFourCC('m', 'i', 'n', 'f'));
+    size_t cur = minf.payloadStart();
+    BoxSlice child{};
+    uint32_t minfStsz = 0, minfCo64 = 0;
+    while (NextChildBox(moovBuf, minf.payloadStart(), minf.end, cur, child))
+    {
+        if (child.type == MakeFourCC('s', 't', 'b', 'l'))
+        {
+            minfStsz = static_cast<uint32_t>(newMinf.size()) + stblStsz;
+            minfCo64 = static_cast<uint32_t>(newMinf.size()) + stblCo64;
+            newMinf.insert(newMinf.end(), newStbl.begin(), newStbl.end());
+        }
+        else
+        {
+            newMinf.insert(newMinf.end(), moovBuf + child.start, moovBuf + child.end);
+        }
+    }
+    WriteBE32At(newMinf, 0, static_cast<uint32_t>(newMinf.size()));
+
+    std::vector<uint8_t> newMdia;
+    AppendBE32Vec(newMdia, 0);
+    AppendBE32Vec(newMdia, MakeFourCC('m', 'd', 'i', 'a'));
+    cur = mdia.payloadStart();
+    uint32_t mdiaStsz = 0, mdiaCo64 = 0;
+    while (NextChildBox(moovBuf, mdia.payloadStart(), mdia.end, cur, child))
+    {
+        if (child.type == MakeFourCC('m', 'i', 'n', 'f'))
+        {
+            mdiaStsz = static_cast<uint32_t>(newMdia.size()) + minfStsz;
+            mdiaCo64 = static_cast<uint32_t>(newMdia.size()) + minfCo64;
+            newMdia.insert(newMdia.end(), newMinf.begin(), newMinf.end());
+        }
+        else
+        {
+            newMdia.insert(newMdia.end(), moovBuf + child.start, moovBuf + child.end);
+        }
+    }
+    WriteBE32At(newMdia, 0, static_cast<uint32_t>(newMdia.size()));
+
+    outTrak.clear();
+    AppendBE32Vec(outTrak, 0);
+    AppendBE32Vec(outTrak, MakeFourCC('t', 'r', 'a', 'k'));
+    cur = srcTrak.payloadStart();
+    while (NextChildBox(moovBuf, srcTrak.payloadStart(), srcTrak.end, cur, child))
+    {
+        if (child.type == MakeFourCC('m', 'd', 'i', 'a'))
+        {
+            outRelStszOff = static_cast<uint32_t>(outTrak.size()) + mdiaStsz;
+            outRelCo64Off = static_cast<uint32_t>(outTrak.size()) + mdiaCo64;
+            outTrak.insert(outTrak.end(), newMdia.begin(), newMdia.end());
+        }
+        else if (child.type != MakeFourCC('e', 'd', 't', 's'))
+        {
+            outTrak.insert(outTrak.end(), moovBuf + child.start, moovBuf + child.end);
+        }
+    }
+    WriteBE32At(outTrak, 0, static_cast<uint32_t>(outTrak.size()));
+    return true;
+}
+
+void BuildSingleFrameCrxTemplate(
+    IStream* stream,
+    const uint8_t* moovPayload,
+    size_t moovSize,
+    const CrmMetadataTrackInfo& meta,
+    CrmVideoTrackInfo& video)
+{
+    video.singleFrameTemplate.clear();
+    video.templateStszSizeOffset = 0;
+    video.templateMdatSizeOffset = 0;
+
+    std::vector<uint8_t> ctmdSample0;
+    if (stream && meta.present && meta.fourcc == "CTMD")
+    {
+        uint64_t ctmdOff = 0;
+        uint32_t ctmdSz = 0;
+        if (!meta.variableSamples.empty())
+        {
+            ctmdOff = meta.variableSamples[0].offset;
+            ctmdSz = meta.variableSamples[0].size;
+        }
+        else if (!meta.chunks.empty() && meta.constantSampleSize > 0)
+        {
+            ctmdOff = meta.chunks[0].offset;
+            ctmdSz = meta.constantSampleSize;
+        }
+        if (ctmdOff > 0 && ctmdSz > 0 && ctmdSz <= 262144u)
+        {
+            std::vector<uint8_t> tmp(ctmdSz);
+            if (SeekStreamAbs(stream, ctmdOff) && ReadExactStream(stream, tmp.data(), ctmdSz))
+                ctmdSample0 = std::move(tmp);
+        }
+    }
+
+    std::vector<uint8_t> out;
+    out.reserve((std::min<size_t>)(moovSize + ctmdSample0.size() + 64u, 262144u));
+
+    // ftyp ("crx ") - 24 bytes
+    AppendBE32Vec(out, 24u);
+    AppendBE32Vec(out, MakeFourCC('f', 't', 'y', 'p'));
+    AppendBE32Vec(out, MakeFourCC('c', 'r', 'x', ' '));
+    AppendBE32Vec(out, 0u);
+    AppendBE32Vec(out, MakeFourCC('c', 'r', 'x', ' '));
+    AppendBE32Vec(out, MakeFourCC('i', 's', 'o', 'm'));
+
+    const size_t moovStart = out.size();
+    AppendBE32Vec(out, 0); // moov size placeholder
+    AppendBE32Vec(out, MakeFourCC('m', 'o', 'o', 'v'));
+
+    bool copiedVideoTrak = false;
+    bool copiedCtmdTrak = false;
+    uint32_t stszAbsOff = 0;
+    uint32_t co64AbsOff = 0;
+    uint32_t ctmdStszOff = 0;
+    uint32_t ctmdCo64Off = 0;
+
+    size_t cur = 0;
+    BoxSlice child{};
+    while (NextChildBox(moovPayload, 0, moovSize, cur, child))
+    {
+        if (child.type == MakeFourCC('t', 'r', 'a', 'k'))
+        {
+            BoxSlice mdia{}, hdlr{};
+            if (FindDirectChild(moovPayload, child.payloadStart(), child.end, MakeFourCC('m', 'd', 'i', 'a'), mdia) &&
+                FindDirectChild(moovPayload, mdia.payloadStart(), mdia.end, MakeFourCC('h', 'd', 'l', 'r'), hdlr) &&
+                hdlr.payloadSize() >= 12)
+            {
+                const uint32_t hType = ReadBE32(moovPayload + hdlr.payloadStart() + 8);
+                if (!copiedVideoTrak && hType == MakeFourCC('v', 'i', 'd', 'e'))
+                {
+                    std::vector<uint8_t> newTrak;
+                    uint32_t relStsz = 0, relCo64 = 0;
+                    if (RebuildVideoTrakSingleFrame(moovPayload, child, newTrak, relStsz, relCo64))
+                    {
+                        stszAbsOff = static_cast<uint32_t>(out.size()) + relStsz;
+                        co64AbsOff = static_cast<uint32_t>(out.size()) + relCo64;
+                        out.insert(out.end(), newTrak.begin(), newTrak.end());
+                        copiedVideoTrak = true;
+                    }
+                }
+                else if (!copiedCtmdTrak && !ctmdSample0.empty() && hType == MakeFourCC('m', 'e', 't', 'a'))
+                {
+                    std::vector<uint8_t> newTrak;
+                    uint32_t relStsz = 0, relCo64 = 0;
+                    if (RebuildVideoTrakSingleFrame(moovPayload, child, newTrak, relStsz, relCo64))
+                    {
+                        ctmdStszOff = static_cast<uint32_t>(out.size()) + relStsz;
+                        ctmdCo64Off = static_cast<uint32_t>(out.size()) + relCo64;
+                        out.insert(out.end(), newTrak.begin(), newTrak.end());
+                        copiedCtmdTrak = true;
+                    }
+                }
+            }
+        }
+        else
+        {
+            out.insert(out.end(), moovPayload + child.start, moovPayload + child.end);
+        }
+    }
+
+    if (!copiedVideoTrak || stszAbsOff == 0 || co64AbsOff == 0)
+        return;
+
+    WriteBE32At(out, moovStart, static_cast<uint32_t>(out.size() - moovStart));
+
+    // 64-bit mdat header (16 bytes) so arbitrary frame sizes fit cleanly
+    AppendBE32Vec(out, 1u);
+    AppendBE32Vec(out, MakeFourCC('m', 'd', 'a', 't'));
+    const uint32_t mdatSizeOff = static_cast<uint32_t>(out.size());
+    AppendBE64Vec(out, 16ULL);
+
+    if (copiedCtmdTrak && !ctmdSample0.empty() && ctmdStszOff > 0 && ctmdCo64Off > 0)
+    {
+        WriteBE32At(out, ctmdStszOff, static_cast<uint32_t>(ctmdSample0.size()));
+        WriteBE64At(out, ctmdCo64Off, static_cast<uint64_t>(out.size()));
+        out.insert(out.end(), ctmdSample0.begin(), ctmdSample0.end());
+    }
+
+    // Finalize constant data offset pointing directly past the template (+ embedded CTMD sample 0)
+    WriteBE64At(out, co64AbsOff, static_cast<uint64_t>(out.size()));
+
+    video.singleFrameTemplate = std::move(out);
+    video.templateStszSizeOffset = stszAbsOff;
+    video.templateMdatSizeOffset = mdatSizeOff;
+}
+
 struct TrackEditInfo
 {
     int64_t emptyDelay100ns = 0;
@@ -847,6 +1139,8 @@ HRESULT CrmDemuxer::Open(IStream* stream)
 
     if (!parsed.video.present)
         return E_FAIL;
+
+    BuildSingleFrameCrxTemplate(stream, moovBuf.data(), moovBuf.size(), parsed.metadata, parsed.video);
 
     std::lock_guard<std::mutex> lock(ioMutex_);
     info_ = std::move(parsed);

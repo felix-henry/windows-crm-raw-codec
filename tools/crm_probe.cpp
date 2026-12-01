@@ -2,16 +2,22 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <psapi.h>
 #include <shlwapi.h>
 #include <wincodec.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
+#include <thread>
 #include "../src/ComUtil.h"
 #include "../src/CrmDemuxer.h"
+#include "../src/CrmFrameDecoder.h"
 #include "../src/CrmProbe.h"
 
 namespace
@@ -90,6 +96,23 @@ const char* CustomPictureGammaLabel(const CrmProbeReport& r)
     }
 }
 
+struct BenchResult
+{
+    bool ran = false;
+    uint32_t framesDecoded = 0;
+    uint32_t poolThreads = 0;
+    uint32_t outWidth = 0;
+    uint32_t outHeight = 0;
+    double firstOpenMs = 0.0;
+    double firstUnpackMs = 0.0;
+    double firstConvertMs = 0.0;
+    double firstTotalMs = 0.0;
+    double totalElapsedMs = 0.0;
+    double fps = 0.0;
+    double cpuPercent = 0.0;
+    double peakWorkingSetMb = 0.0;
+};
+
 struct WorkerArgs
 {
     const wchar_t* inputPath = nullptr;
@@ -99,19 +122,141 @@ struct WorkerArgs
     bool showAudioInfo = false;
     bool hasSeekMs = false;
     int64_t seekMs = 0;
+    bool runBench = false;
+    uint32_t benchFrames = 24;
+    uint32_t benchThreads = 0;
+    CrmProxyScale benchProxy = CrmProxyScale::Half;
+    CrmOutputPixelFormat benchFmt = CrmOutputPixelFormat::NV12;
     uint16_t audioChannels = 2;
     bool skipLibRawProbe = false;
     CrmDecodeOptions opts{};
     HRESULT hr = E_FAIL;
     HRESULT demuxHr = S_OK;
     HRESULT wavHr = S_OK;
+    HRESULT benchHr = S_OK;
     CrmProbeReport report{};
     CrmImageBGR24 image{};
     CrmContainerInfo container{};
     CrmAudioOutputSpec audioSpec{};
     CrmSeekResult seekResult{};
+    BenchResult benchResult{};
     std::vector<double> audioPeakDbfs;
 };
+
+uint64_t FileTimeToU64(const FILETIME& ft)
+{
+    return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+HRESULT RunDecodeBenchmark(const CrmDemuxer& demuxer, WorkerArgs& args)
+{
+    const auto& v = demuxer.Info().video;
+    if (!v.present || v.frames.empty() || v.singleFrameTemplate.empty())
+        return E_FAIL;
+
+    CrmFrameDecoderConfig cfg{};
+    cfg.singleFrameTemplate = v.singleFrameTemplate;
+    cfg.stszSizeOffset = v.templateStszSizeOffset;
+    cfg.mdatSizeOffset = v.templateMdatSizeOffset;
+    cfg.srcWidth = v.width;
+    cfg.srcHeight = v.height;
+    cfg.gammaId = demuxer.Info().gamma.customGammaId;
+    cfg.gammaFlags = demuxer.Info().gamma.customGammaFlags;
+    cfg.proxyScale = args.benchProxy;
+    cfg.outputFormat = args.benchFmt;
+
+    ComputeProxyOutputDimensions(cfg.srcWidth, cfg.srcHeight, cfg.proxyScale, args.benchResult.outWidth, args.benchResult.outHeight);
+
+    // 1. Measure single-frame Zero-Reopen latency on frame 0
+    std::vector<uint8_t> frame0Bytes;
+    HRESULT hr = demuxer.ReadVideoFramePayload(0, frame0Bytes);
+    if (FAILED(hr))
+        return hr;
+
+    auto singleDec = std::make_unique<CrmWorkerDecoder>();
+    hr = singleDec->Configure(cfg);
+    if (FAILED(hr))
+        return hr;
+
+    CrmDecodedFrame f0{};
+    hr = singleDec->DecodeFrame(
+        frame0Bytes.data(), frame0Bytes.size(), v.frames[0].pts100ns, v.frames[0].duration100ns, 0, true, f0);
+    if (FAILED(hr))
+        return hr;
+
+    args.benchResult.firstOpenMs = f0.openMs;
+    args.benchResult.firstUnpackMs = f0.unpackMs;
+    args.benchResult.firstConvertMs = f0.convertMs;
+    args.benchResult.firstTotalMs = f0.openMs + f0.unpackMs + f0.convertMs;
+    singleDec.reset();
+    f0 = {};
+    frame0Bytes.clear();
+
+    // 2. Multi-thread frame-ahead ring-buffer throughput test across N frames
+    const uint32_t totalToRun = (std::min<uint32_t>)(
+        (std::max)(1u, args.benchFrames),
+        static_cast<uint32_t>(v.frames.size()));
+
+    auto pool = std::make_unique<CrmFrameAheadPool>();
+    hr = pool->Start(cfg, args.benchThreads);
+    if (FAILED(hr))
+        return hr;
+    args.benchResult.poolThreads = pool->ThreadCount();
+
+    FILETIME ftCreate{}, ftExit{}, ftKernel0{}, ftUser0{}, ftKernel1{}, ftUser1{};
+    GetProcessTimes(GetCurrentProcess(), &ftCreate, &ftExit, &ftKernel0, &ftUser0);
+
+    LARGE_INTEGER freq{}, tStart{}, tEnd{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&tStart);
+
+    std::thread producer([&]() {
+        for (uint32_t i = 0; i < totalToRun; ++i)
+        {
+            std::vector<uint8_t> payload;
+            if (FAILED(demuxer.ReadVideoFramePayload(i, payload)))
+                break;
+            if (FAILED(pool->EnqueueFrame(std::move(payload), v.frames[i].pts100ns, v.frames[i].duration100ns)))
+                break;
+        }
+        pool->Drain();
+    });
+
+    uint32_t decoded = 0;
+    for (uint32_t i = 0; i < totalToRun; ++i)
+    {
+        CrmDecodedFrame df{};
+        const HRESULT popHr = pool->PopCompletedFrame(df, INFINITE);
+        if (FAILED(popHr) || popHr == S_FALSE)
+            break;
+        ++decoded;
+    }
+    producer.join();
+    pool->Stop();
+
+    QueryPerformanceCounter(&tEnd);
+    GetProcessTimes(GetCurrentProcess(), &ftCreate, &ftExit, &ftKernel1, &ftUser1);
+
+    const double elapsedMs = (freq.QuadPart > 0)
+                                 ? (static_cast<double>(tEnd.QuadPart - tStart.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart))
+                                 : 0.0;
+    const uint64_t cpu100ns =
+        (FileTimeToU64(ftKernel1) - FileTimeToU64(ftKernel0)) +
+        (FileTimeToU64(ftUser1) - FileTimeToU64(ftUser0));
+    const double cpuMs = static_cast<double>(cpu100ns) / 10000.0;
+    const uint32_t hwCores = (std::max)(1u, std::thread::hardware_concurrency());
+
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
+        args.benchResult.peakWorkingSetMb = static_cast<double>(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
+
+    args.benchResult.ran = true;
+    args.benchResult.framesDecoded = decoded;
+    args.benchResult.totalElapsedMs = elapsedMs;
+    args.benchResult.fps = (elapsedMs > 0.0) ? (static_cast<double>(decoded) * 1000.0 / elapsedMs) : 0.0;
+    args.benchResult.cpuPercent = (elapsedMs > 0.0) ? (cpuMs / (elapsedMs * hwCores) * 100.0) : 0.0;
+    return (decoded == totalToRun) ? S_OK : E_FAIL;
+}
 
 int32_t DecodePcmScalarToInt32(const uint8_t* p, uint16_t bits)
 {
@@ -150,7 +295,7 @@ DWORD WINAPI RunProbeWorker(LPVOID param)
     if (FAILED(args->hr) || !stream)
         return 1;
 
-    const bool needDemuxer = args->showTracks || args->showAudioInfo || args->outWavPath != nullptr || args->hasSeekMs;
+    const bool needDemuxer = args->showTracks || args->showAudioInfo || args->outWavPath != nullptr || args->hasSeekMs || args->runBench;
     if (needDemuxer)
     {
         auto demuxer = std::make_unique<CrmDemuxer>();
@@ -198,6 +343,8 @@ DWORD WINAPI RunProbeWorker(LPVOID param)
             }
             if (args->outWavPath)
                 args->wavHr = demuxer->ExportWav(args->outWavPath, args->audioChannels);
+            if (args->runBench)
+                args->benchHr = RunDecodeBenchmark(*demuxer, *args);
         }
         else
         {
@@ -216,7 +363,7 @@ DWORD WINAPI RunProbeWorker(LPVOID param)
     }
 
     stream->Release();
-    return SUCCEEDED(args->hr) && SUCCEEDED(args->demuxHr) && SUCCEEDED(args->wavHr) ? 0 : 1;
+    return SUCCEEDED(args->hr) && SUCCEEDED(args->demuxHr) && SUCCEEDED(args->wavHr) && SUCCEEDED(args->benchHr) ? 0 : 1;
 }
 
 void PrintUsage()
@@ -225,7 +372,9 @@ void PrintUsage()
         "Usage: crm_probe.exe <input.CRM> [--out <frame.png>] [--frame N] [--maxframes N]\n"
         "                     [--half|--full|--thumb] [--low-stack]\n"
         "                     [--tracks] [--audio-info] [--audio-out <out.wav>] [--audio-channels 2|4]\n"
-        "                     [--seek-ms <ms>]\n");
+        "                     [--seek-ms <ms>]\n"
+        "                     [--bench] [--bench-frames N] [--proxy full|half|quarter]\n"
+        "                     [--fmt nv12|p010|rgb32] [--threads N]\n");
 }
 } // namespace
 
@@ -292,6 +441,39 @@ int wmain(int argc, wchar_t** argv)
             args.hasSeekMs = true;
             args.seekMs = _wtoi64(argv[++i]);
         }
+        else if (wcscmp(argv[i], L"--bench") == 0)
+        {
+            args.runBench = true;
+        }
+        else if (wcscmp(argv[i], L"--bench-frames") == 0 && i + 1 < argc)
+        {
+            args.runBench = true;
+            args.benchFrames = static_cast<uint32_t>((std::max)(1, _wtoi(argv[++i])));
+        }
+        else if (wcscmp(argv[i], L"--proxy") == 0 && i + 1 < argc)
+        {
+            const wchar_t* p = argv[++i];
+            if (_wcsicmp(p, L"full") == 0)
+                args.benchProxy = CrmProxyScale::Full;
+            else if (_wcsicmp(p, L"quarter") == 0)
+                args.benchProxy = CrmProxyScale::Quarter;
+            else
+                args.benchProxy = CrmProxyScale::Half;
+        }
+        else if (wcscmp(argv[i], L"--fmt") == 0 && i + 1 < argc)
+        {
+            const wchar_t* f = argv[++i];
+            if (_wcsicmp(f, L"p010") == 0)
+                args.benchFmt = CrmOutputPixelFormat::P010;
+            else if (_wcsicmp(f, L"rgb32") == 0)
+                args.benchFmt = CrmOutputPixelFormat::RGB32;
+            else
+                args.benchFmt = CrmOutputPixelFormat::NV12;
+        }
+        else if (wcscmp(argv[i], L"--threads") == 0 && i + 1 < argc)
+        {
+            args.benchThreads = static_cast<uint32_t>((std::max)(0, _wtoi(argv[++i])));
+        }
         else if (wcscmp(argv[i], L"--low-stack") == 0)
         {
             // Handled below by spawning a 512 KB stack thread matching Explorer RTWorkQ threads.
@@ -303,7 +485,7 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
-    const bool hasDemuxFlags = args.showTracks || args.showAudioInfo || args.outWavPath != nullptr || args.hasSeekMs;
+    const bool hasDemuxFlags = args.showTracks || args.showAudioInfo || args.outWavPath != nullptr || args.hasSeekMs || args.runBench;
     args.skipLibRawProbe = hasDemuxFlags && !args.opts.decodeImage && args.opts.frameIndex == 0;
 
     bool lowStack = false;
@@ -409,7 +591,7 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
-    if ((args.showTracks || args.showAudioInfo || args.outWavPath || args.hasSeekMs) && SUCCEEDED(args.demuxHr))
+    if ((args.showTracks || args.showAudioInfo || args.outWavPath || args.hasSeekMs || args.runBench) && SUCCEEDED(args.demuxHr))
     {
         const auto& c = args.container;
         const auto& v = c.video;
@@ -486,12 +668,33 @@ int wmain(int argc, wchar_t** argv)
             std::wprintf(L"Saved WAV            : %s (%uch %u-bit LE @ %u Hz)\n",
                          args.outWavPath, args.audioSpec.channels, args.audioSpec.bitsPerSample, args.audioSpec.sampleRate);
         }
+
+        if (args.benchResult.ran)
+        {
+            const auto& br = args.benchResult;
+            const char* proxyStr = (args.benchProxy == CrmProxyScale::Full)
+                                       ? "Full (1/1)"
+                                       : (args.benchProxy == CrmProxyScale::Quarter ? "Quarter (1/4)" : "Half (1/2)");
+            const char* fmtStr = (args.benchFmt == CrmOutputPixelFormat::P010)
+                                     ? "P010"
+                                     : (args.benchFmt == CrmOutputPixelFormat::RGB32 ? "RGB32" : "NV12");
+            std::printf(
+                "Decode Benchmark     : %s %ux%u %s (%u pool threads)\n"
+                "  First Frame (Seek) : %.1f ms total (open=%.2f ms, unpack=%.1f ms, color/fmt=%.1f ms)\n"
+                "  Ring-Buffer Run    : %u frames in %.1f ms -> %.2f fps (%.1f ms/frame avg)\n"
+                "  CPU / Peak Memory  : %.1f%% CPU, %.1f MB Peak Working Set\n",
+                proxyStr, br.outWidth, br.outHeight, fmtStr, br.poolThreads,
+                br.firstTotalMs, br.firstOpenMs, br.firstUnpackMs, br.firstConvertMs,
+                br.framesDecoded, br.totalElapsedMs, br.fps,
+                (br.framesDecoded > 0) ? (br.totalElapsedMs / br.framesDecoded) : 0.0,
+                br.cpuPercent, br.peakWorkingSetMb);
+        }
     }
 
-    if (!SUCCEEDED(args.hr) || FAILED(args.demuxHr) || FAILED(args.wavHr))
+    if (!SUCCEEDED(args.hr) || FAILED(args.demuxHr) || FAILED(args.wavHr) || FAILED(args.benchHr))
     {
-        std::fprintf(stderr, "Probe/Demux failed: hr=0x%08X demuxHr=0x%08X wavHr=0x%08X (openRc=%d, unpackRc=%d, processRc=%d)\n",
-                     args.hr, args.demuxHr, args.wavHr, r.librawOpenRc, r.librawUnpackRc, r.librawProcessRc);
+        std::fprintf(stderr, "Probe/Demux/Bench failed: hr=0x%08X demuxHr=0x%08X wavHr=0x%08X benchHr=0x%08X (openRc=%d, unpackRc=%d, processRc=%d)\n",
+                     args.hr, args.demuxHr, args.wavHr, args.benchHr, r.librawOpenRc, r.librawUnpackRc, r.librawProcessRc);
         return 1;
     }
 

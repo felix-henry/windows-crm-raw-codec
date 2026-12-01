@@ -100,7 +100,7 @@ function Invoke-StackFrameAudit([string]$BinaryPath) {
     }
 }
 
-foreach ($bin in @($probeExe, $testThumbExe, $codecDll, (Join-Path $BuildBin "CRMMediaSource.dll"), (Join-Path $BuildBin "test_mf_source.exe"), (Join-Path $BuildBin "Install.exe"), (Join-Path $BuildBin "Uninstall.exe"), (Join-Path $BuildBin "Setup.exe"))) {
+foreach ($bin in @($probeExe, $testThumbExe, $codecDll, (Join-Path $BuildBin "CRMMediaSource.dll"), (Join-Path $BuildBin "test_mf_source.exe"), (Join-Path $BuildBin "CRMVideoDecoder.dll"), (Join-Path $BuildBin "test_mf_decoder.exe"), (Join-Path $BuildBin "Install.exe"), (Join-Path $BuildBin "Uninstall.exe"), (Join-Path $BuildBin "Setup.exe"))) {
     if (Test-Path $bin) {
         if ($bin.EndsWith(".dll")) {
             $dllVer = (Get-Item $bin).VersionInfo.FileVersion.Split(' ')[0]
@@ -116,13 +116,33 @@ foreach ($bin in @($probeExe, $testThumbExe, $codecDll, (Join-Path $BuildBin "CR
 Write-Host "=== [3/4] Contract, corrupt-stream, local .CRM 256 KB low-stack & package checks ===" -ForegroundColor Cyan
 $mediaSourceDll = Join-Path $BuildBin "CRMMediaSource.dll"
 $testMfExe = Join-Path $BuildBin "test_mf_source.exe"
+$videoDecoderDll = Join-Path $BuildBin "CRMVideoDecoder.dll"
+$testDecoderExe = Join-Path $BuildBin "test_mf_decoder.exe"
 if ((Test-Path $codecDll) -and (Test-Path $testThumbExe)) {
-    & $testThumbExe --contract $codecDll
-    if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe --contract failed with exit code $LASTEXITCODE" }
+    $hkcuContract = "HKCU:\SOFTWARE\CRMCodec"
+    $hadContractKey = Test-Path $hkcuContract
+    $prevContractMode = if ($hadContractKey) { (Get-ItemProperty -Path $hkcuContract -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode } else { $null }
+    try {
+        New-Item -Path $hkcuContract -Force | Out-Null
+        New-ItemProperty -Path $hkcuContract -Name "ThumbnailMode" -PropertyType DWord -Value 0 -Force | Out-Null
+        & $testThumbExe --contract $codecDll
+        if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe --contract failed with exit code $LASTEXITCODE" }
+    } finally {
+        if ($hadContractKey) {
+            if ($null -ne $prevContractMode) { Set-ItemProperty -Path $hkcuContract -Name "ThumbnailMode" -Value $prevContractMode -Force }
+            else { Remove-ItemProperty -Path $hkcuContract -Name "ThumbnailMode" -ErrorAction SilentlyContinue }
+        } else {
+            Remove-Item -Path $hkcuContract -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 if ((Test-Path $mediaSourceDll) -and (Test-Path $testMfExe)) {
     & $testMfExe --contract $mediaSourceDll
     if ($LASTEXITCODE -ne 0) { throw "test_mf_source.exe --contract failed with exit code $LASTEXITCODE" }
+}
+if ((Test-Path $videoDecoderDll) -and (Test-Path $testDecoderExe)) {
+    & $testDecoderExe --contract $videoDecoderDll
+    if ($LASTEXITCODE -ne 0) { throw "test_mf_decoder.exe --contract failed with exit code $LASTEXITCODE" }
 }
 $localCrm = Get-ChildItem -Path (Join-Path $RepoRoot ".local\test_videos"), $RepoRoot -Filter "*.CRM" -File -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($localCrm -and (Test-Path $probeExe)) {
@@ -237,6 +257,14 @@ if ($localCrm -and (Test-Path $probeExe)) {
                 & $testMfExe $localCrm.FullName --dll $mediaSourceDll --low-stack
                 if ($LASTEXITCODE -ne 0) { throw "test_mf_source.exe failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
                 Write-Host "   Demuxer (--tracks/WAV/seek) & CRMMediaSource.dll live/EOS test OK ($($localCrm.Name))." -ForegroundColor Green
+
+                if ((Test-Path $videoDecoderDll) -and (Test-Path $testDecoderExe)) {
+                    & $testDecoderExe $localCrm.FullName --source-dll $mediaSourceDll --decoder-dll $videoDecoderDll --frames 4 --low-stack
+                    if ($LASTEXITCODE -ne 0) { throw "test_mf_decoder.exe pipeline failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+                    & $probeExe $localCrm.FullName --bench --bench-frames 6 --proxy half --fmt nv12 --low-stack
+                    if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe --bench failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+                    Write-Host "   CRMVideoDecoder.dll MFT pipeline (NV12/P010/RGB32 + seek) & --bench OK ($($localCrm.Name))." -ForegroundColor Green
+                }
             } finally {
                 Remove-Item -Path $tmpWav -Force -ErrorAction SilentlyContinue
             }
