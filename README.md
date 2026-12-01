@@ -2,7 +2,7 @@
 
 Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema RAW Light)** files across **4K to 8K** (including **Canon EOS R6 Mark III**, EOS C50, R5 / R5 C / R5 Mark II, R1, R3, C80, C400, C70, C200, C300 Mark III, and C500 Mark II), powered by **LibRaw**.
 
-> **Status:** Active **`v0.5.0` pre-release** — Explorer thumbnails, native Windows 11 dark `Setup.exe` (with Maintenance & Uninstall modes), the Media Foundation demuxer/source (`CRMMediaSource.dll`), the CPU + Direct3D 11 GPU video-decoder MFT (`CRMVideoDecoder.dll`), and the Canon Log / HDR Color Engine (including `.cube` 3D-LUTs) are tagged as a source-only pre-release under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases) (build locally via `scripts/build.ps1 -Package`); prebuilt binary installers will ship with **`v1.0.0`**.
+> **Status:** Active **`v0.6.0` pre-release** — Explorer thumbnails (`IThumbnailProvider`), Explorer metadata (`IPropertyStore`), native Windows 11 dark 3-DLL `Setup.exe` (with Maintenance Mode & `--thumbnails-only`), the Media Foundation demuxer/source (`CRMMediaSource.dll`), the CPU + Direct3D 11 GPU video-decoder MFT (`CRMVideoDecoder.dll`), and the Canon Log / HDR Color Engine (including `.cube` 3D-LUTs) are tagged as a source-only pre-release under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases) (build locally via `scripts/build.ps1 -Package`); prebuilt binary installers will ship with **`v1.0.0`**.
 
 ---
 
@@ -10,7 +10,10 @@ Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema 
 
 - **Container & Bitstream:** Canon `.CRM` uses an ISO-BMFF (`ftypcrx `) container with Canon's proprietary CRX RAW compression—closely related to `.CR3`, extended for multi-frame Cinema RAW Light tracks and multi-gigabyte video files (`> 4 GB` 64-bit offsets).
 - **Clean Coexistence with `.CR3`:** Registered exclusively on the `.crm` extension (`IThumbnailProvider`, `PerceivedType = video`) rather than global `ftypcrx ` WIC pattern matching, avoiding conflicts with [windows-cr3-raw-codec](https://github.com/felix-henry/windows-cr3-raw-codec) or Windows Photos.
-- **Zero-LibRaw Thumbnail Path & Optional Log/HDR Viewing LUT:** Parses `moov`/`CMT1`+`CMT3` and `uuid`/`PRVW` directly in ISO-BMFF without loading `libraw.dll` or OpenMP in Explorer workers and downscales JPEG frames natively via WIC. By default (`ThumbnailMode = 2`), Explorer displays the unmodified camera preview (`CLog2` / `CLog3` / `PQ` / `HLG` stay authentically flat as shot); checking the installer's optional Viewing-LUT box (or setting `ThumbnailMode = 0` via registry) enables calibrated in-place `CLog2` / `CLog3` / `PQ` / `HLG` → sRGB transforms (`ThumbnailMode = 1` keeps full `LibRaw` CRX RAW decoding with automatic `CRM LightRaw` WB handling).
+- **Zero-LibRaw Thumbnail & Metadata Fast Path (`CRMThumbnailProvider.dll`):**
+  - **Thumbnails (`IThumbnailProvider`):** Parses `moov`/`CMT1`+`CMT3` and `uuid`/`PRVW` directly in ISO-BMFF without loading `libraw.dll` or OpenMP in Explorer workers and downscales JPEG frames natively via WIC. By default (`ThumbnailMode = 2`), Explorer displays the unmodified camera preview (`CLog2` / `CLog3` / `PQ` / `HLG` stay authentically flat as shot); checking the installer's optional Viewing-LUT box (or setting `ThumbnailMode = 0` via registry) enables calibrated in-place `CLog2` / `CLog3` / `PQ` / `HLG` → sRGB transforms (`ThumbnailMode = 1` keeps full `LibRaw` CRX RAW decoding with automatic `CRM LightRaw` WB handling).
+  - **Explorer Properties (`IPropertyStore`):** Displays clip duration, resolution, frame rate, Canon compression (`StandardRaw` / `LightRaw` + gamma/HDR profile), bitrates, PCM audio layout, and camera Make/Model (`CMT1`) in Windows Explorer columns, Details pane, and InfoTips without locking `.CRM` files or loading `libraw.dll`.
+- **Media Foundation Playback Pipeline (`CRMMediaSource.dll` + `CRMVideoDecoder.dll`):** Provides streaming 64-bit ISO-BMFF demuxing (including automatic stereo pairing or 4-channel PCM audio), multi-threaded RAW decoding, Direct3D 11 HLSL GPU debayering, and native Log/HDR output (with optional Rec.709 / `.cube` 3D-LUT viewing transforms) — or can be skipped during setup with `--thumbnails-only` if only Explorer thumbnails and metadata are needed.
 - **Explorer Thread-Stack Safety:** `LibRaw` and working buffers are always heap-allocated (`std::make_unique`) and verified in CI (`0` stack frames `>= 4096` bytes) to stay safe inside Windows Explorer's 512 KB worker stacks.
 - **Large-File Efficiency:** Combines a 4 × 64 KB `IStream` LRU cache with `LIBRAW_RAWOPTIONS_CR3_DYNAMIC_FRAME_LIMIT` (`cr3_maxframes = 1` for thumbnails) so multi-gigabyte clips open in ~1 ms without scanning the full sample table.
 
@@ -19,13 +22,13 @@ Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema 
 ## Building, Packaging & Testing Locally
 
 ```powershell
-# Build LibRaw (OpenMP) + CRMThumbnailProvider.dll, CLI tools, Install.exe, Uninstall.exe, Setup.exe & dist/ ZIP
+# Build LibRaw (OpenMP) + CRMThumbnailProvider.dll, CRMMediaSource.dll, CRMVideoDecoder.dll, Setup.exe & dist/ ZIP
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Package
 
-# Register per-user Shell thumbnail handler without Admin rights (or install via .\scripts\install.ps1 / Setup.exe)
-regsvr32 /s /n /i:user .\build\bin\CRMThumbnailProvider.dll
+# Register all codec components per-user without Admin rights (add -ThumbnailsOnly to skip video/audio playback)
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -PerUser
 
-# Run PowerShell AST, stack-frame audit (< 4096 bytes), smoke/MF-source checks, and live Setup/Upgrade/Uninstall E2E tests
+# Run PowerShell AST, stack-frame audit (< 4096 bytes), smoke/MF-playback checks, and live Setup/Upgrade/Uninstall E2E tests
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run_tests.ps1 -IncludeInstallTests
 
 # Inspect container tracks, timecode, audio sync, export a 24-bit WAV, or benchmark RAW decoding via crm_probe.exe

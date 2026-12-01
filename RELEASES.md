@@ -3,6 +3,20 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v0.6.0
+
+Milestone pre-release adding a **Windows Explorer `.crm` Property Handler (`IPropertyStore`)**, uniting thumbnails, metadata, and Media Foundation video/audio playback into a single **3-DLL installer (`--thumbnails-only` optional)**, and verifying live `IMFMediaSession` playback end-to-end.
+
+### 📄 Windows Explorer `.crm` Metadata (`IPropertyStore`)
+- **Zero-LibRaw Property Details (`CRMThumbnailProvider.dll`):** Explorer columns, Details pane, and hover InfoTips now display clip duration, dimensions, frame rate, Canon compression (`StandardRaw` / `LightRaw` + gamma/HDR profile), bitrates, PCM audio layout, and camera Make/Model (`CMT1`) without loading `libraw.dll` or holding open file locks on `.CRM` clips.
+
+### 📦 Unified 3-DLL Installer, Per-User Playback & `--thumbnails-only`
+- **Complete Codec Bundle (`Setup.exe` / `Install.exe` / PowerShell Scripts):** Packages and registers `CRMThumbnailProvider.dll`, `CRMMediaSource.dll`, and `CRMVideoDecoder.dll` together across both system-wide (`HKLM`) and non-admin per-user (`HKCU\SOFTWARE\Classes\MediaFoundation\Transforms`) installations so Windows Media Foundation discovers and plays `.CRM` clips out of the box.
+- **Optional Thumbnails-Only Mode:** Added a checkbox in the Setup wizard (plus `--thumbnails-only` / `--full-package` CLI flags and `-ThumbnailsOnly` PowerShell parameter, stored as `ThumbnailsOnly = 1` when enabled) for users who want Explorer thumbnails and metadata without Media Foundation playback registration.
+
+### 🧪 Headless Playback & Packaging Verification
+- **End-to-End `IMFMediaSession` Tests (`test_mf_playback.exe`):** Verifies `CRMMediaSource.dll` + `CRMVideoDecoder.dll` + synchronized PCM audio, `250 ms` A/V seeking, `MFCreateSourceResolver` / `MFTopoLoader` registry discovery, clean COM teardown (`DllCanUnloadNow() == S_OK`), `IPropertyStore`, and `--thumbnails-only` upgrade/uninstall flows under `256 KB` worker stacks.
+
 ## v0.5.0
 
 Milestone pre-release introducing the **Canon Log / HDR Color Engine** across both CPU and Direct3D 11 GPU shaders—preserving authentic Log/HDR camera curves by default while supporting optional Rec.709 Viewing-LUTs, custom `.cube` 3D-LUTs, and configurable 2- or 4-channel PCM audio.

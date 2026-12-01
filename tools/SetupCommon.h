@@ -19,6 +19,8 @@ namespace crmsetup
 inline constexpr wchar_t kAppTitle[] = L"Canon CRM Cinema RAW Light Codec";
 inline constexpr wchar_t kAppFolderName[] = L"CRMCodec";
 inline constexpr wchar_t kMainDllName[] = L"CRMThumbnailProvider.dll";
+inline constexpr wchar_t kMediaSourceDllName[] = L"CRMMediaSource.dll";
+inline constexpr wchar_t kVideoDecoderDllName[] = L"CRMVideoDecoder.dll";
 inline constexpr wchar_t kUninstallSubKey[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CRMCodec";
 
 inline bool IsGermanUI()
@@ -273,41 +275,101 @@ inline bool RegKeyExists(HKEY root, const std::wstring& subKey)
     return false;
 }
 
-inline void DeleteShellExIfOwned(HKEY root, const std::wstring& shellExKey)
+inline void DeleteShellExIfOwned(HKEY root, const std::wstring& shellExKey, const wchar_t* expectedClsid)
 {
     wchar_t buf[128]{};
     DWORD size = sizeof(buf);
     if (RegGetValueW(root, shellExKey.c_str(), nullptr, RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, buf, &size) == ERROR_SUCCESS)
     {
-        if (_wcsicmp(buf, kClsidCRMThumbnailProviderStr) == 0)
+        if (_wcsicmp(buf, expectedClsid) == 0)
             RegDeleteTreeW(root, shellExKey.c_str());
     }
 }
 
+inline void DeleteRegValueWow64(HKEY root, const wchar_t* subKey, const wchar_t* valueName)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subKey, 0, KEY_WRITE | KEY_WOW64_64KEY, &key) == ERROR_SUCCESS)
+    {
+        RegDeleteValueW(key, valueName);
+        RegCloseKey(key);
+    }
+}
+
+inline void UnregisterCrmVideoStackScope(HKEY root, const std::wstring& sysDir, const std::wstring& dllDir, bool perUser)
+{
+    if (!dllDir.empty())
+    {
+        for (const wchar_t* dllName : {kMediaSourceDllName, kVideoDecoderDllName})
+        {
+            const std::wstring full = dllDir + L"\\" + dllName;
+            if (FileExists(full))
+            {
+                const std::wstring regCmd = std::wstring(L"\"") + sysDir + L"\\regsvr32.exe\" /u /s" +
+                    (perUser ? L" /n /i:user" : L"") + L" \"" + full + L"\"";
+                DWORD unused = 0;
+                RunProcessSilent(regCmd, unused);
+            }
+        }
+    }
+
+    DeleteRegValueWow64(
+        root, L"SOFTWARE\\Microsoft\\Windows Media Foundation\\ByteStreamHandlers\\.crm", kClsidCrmByteStreamHandlerStr);
+    DeleteRegValueWow64(
+        root,
+        L"SOFTWARE\\Microsoft\\Windows Media Foundation\\ByteStreamHandlers\\video/x-canon-crm",
+        kClsidCrmByteStreamHandlerStr);
+
+    RegDeleteTreeW(root, (std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kClsidCrmByteStreamHandlerStr).c_str());
+    RegDeleteTreeW(root, (std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kClsidCrmVideoDecoderMftStr).c_str());
+    RegDeleteTreeW(
+        root,
+        L"SOFTWARE\\Classes\\MediaFoundation\\Transforms\\Categories\\d6c02d4b-6833-45b4-971a-05a4b04bab91\\e7a3c519-2b48-4d91-a0e2-8c31f954b217");
+    RegDeleteTreeW(
+        root,
+        L"SOFTWARE\\Classes\\MediaFoundation\\Transforms\\e7a3c519-2b48-4d91-a0e2-8c31f954b217");
+}
+
 inline void UnregisterCrmShellScope(HKEY root, const std::wstring& sysDir, const std::wstring& registeredDll, bool perUser)
 {
-    if (!registeredDll.empty() && FileExists(registeredDll))
+    std::wstring dllDir;
+    if (!registeredDll.empty())
     {
-        const std::wstring regCmd = std::wstring(L"\"") + sysDir + L"\\regsvr32.exe\" /u /s" +
-            (perUser ? L" /n /i:user" : L"") + L" \"" + registeredDll + L"\"";
-        DWORD unused = 0;
-        RunProcessSilent(regCmd, unused);
+        const size_t slash = registeredDll.find_last_of(L"\\/");
+        if (slash != std::wstring::npos)
+            dllDir = registeredDll.substr(0, slash);
+        if (FileExists(registeredDll))
+        {
+            const std::wstring regCmd = std::wstring(L"\"") + sysDir + L"\\regsvr32.exe\" /u /s" +
+                (perUser ? L" /n /i:user" : L"") + L" \"" + registeredDll + L"\"";
+            DWORD unused = 0;
+            RunProcessSilent(regCmd, unused);
+        }
     }
+    if (dllDir.empty())
+        dllDir = perUser ? GetPerUserInstallDir() : GetProgramFilesInstallDir();
+
+    UnregisterCrmVideoStackScope(root, sysDir, dllDir, perUser);
 
     const std::wstring extShellEx = std::wstring(L"SOFTWARE\\Classes\\.crm\\ShellEx\\") + kThumbnailProviderShellExGuidStr;
     const std::wstring assocShellEx = std::wstring(L"SOFTWARE\\Classes\\SystemFileAssociations\\.crm\\ShellEx\\") + kThumbnailProviderShellExGuidStr;
-    DeleteShellExIfOwned(root, extShellEx);
-    DeleteShellExIfOwned(root, assocShellEx);
+    DeleteShellExIfOwned(root, extShellEx, kClsidCRMThumbnailProviderStr);
+    DeleteShellExIfOwned(root, assocShellEx, kClsidCRMThumbnailProviderStr);
+    DeleteShellExIfOwned(
+        root,
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PropertySystem\\PropertyHandlers\\.crm",
+        kClsidCRMPropertyHandlerStr);
 
-    HKEY approvedKey = nullptr;
-    if (RegOpenKeyExW(root, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved", 0, KEY_WRITE | KEY_WOW64_64KEY, &approvedKey) == ERROR_SUCCESS)
-    {
-        RegDeleteValueW(approvedKey, kClsidCRMThumbnailProviderStr);
-        RegCloseKey(approvedKey);
-    }
+    for (const wchar_t* propVal : {L"PreviewDetails", L"FullDetails", L"InfoTip", L"ExtendedTileInfo"})
+        DeleteRegValueWow64(root, L"SOFTWARE\\Classes\\SystemFileAssociations\\.crm", propVal);
 
-    const std::wstring clsidKey = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kClsidCRMThumbnailProviderStr;
-    RegDeleteTreeW(root, clsidKey.c_str());
+    DeleteRegValueWow64(
+        root, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved", kClsidCRMThumbnailProviderStr);
+    DeleteRegValueWow64(
+        root, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved", kClsidCRMPropertyHandlerStr);
+
+    RegDeleteTreeW(root, (std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kClsidCRMThumbnailProviderStr).c_str());
+    RegDeleteTreeW(root, (std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kClsidCRMPropertyHandlerStr).c_str());
 }
 
 inline void UnregisterUninstallEntry(HKEY regRoot)

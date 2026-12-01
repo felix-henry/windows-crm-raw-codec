@@ -101,7 +101,7 @@ if ($Package) {
     New-Item -ItemType Directory -Force $stageDir | Out-Null
     New-Item -ItemType Directory -Force (Join-Path $stageDir "scripts") | Out-Null
 
-    foreach ($file in @("Install.exe", "Uninstall.exe", "CRMThumbnailProvider.dll", "libraw.dll", "vcomp140.dll", "crm_probe.exe")) {
+    foreach ($file in @("Install.exe", "Uninstall.exe", "CRMThumbnailProvider.dll", "CRMMediaSource.dll", "CRMVideoDecoder.dll", "libraw.dll", "vcomp140.dll", "crm_probe.exe")) {
         $src = Join-Path $binDir $file
         if (Test-Path $src) {
             Copy-Item -Path $src -Destination $stageDir -Force

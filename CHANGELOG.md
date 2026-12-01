@@ -3,6 +3,18 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
+## v0.6.0
+
+- **Windows Explorer `.crm` Property Handler (`src/CrmPropertyHandler.*`, `src/CrmIsoBmff.h`, `src/Registry.cpp`, `src/ClassFactory.*`)**:
+  - Added `CLSID_CRMPropertyHandler` (`{A2C4E891-5D73-4F02-9B14-6E8A0D3C7519}`) inside `CRMThumbnailProvider.dll` implementing `IInitializeWithStream`, `IPropertyStore`, and read-only `IPropertyStoreCapabilities` (`S_FALSE`) backed by heap-allocated `CrmDemuxer` parsing without loading `libraw.dll` or holding open `.CRM` file locks.
+  - Exposes duration (`PKEY_Media_Duration`), frame dimensions (`PKEY_Video_FrameWidth` / `PKEY_Video_FrameHeight`), milliframes/s (`PKEY_Video_FrameRate`), compression & bitrates (`PKEY_Video_Compression` with `StandardRaw`/`LightRaw` + gamma profile, `PKEY_Video_EncodingBitrate`, `PKEY_Video_TotalBitrate`), PCM audio layout (`PKEY_Audio_ChannelCount`, `PKEY_Audio_SampleRate`, `PKEY_Audio_SampleSize`, `PKEY_Audio_EncodingBitrate`), camera make/model (`CMT1` `0x010F` / `0x0110`), and summary metadata (`PKEY_Comment`), alongside Explorer `PreviewDetails`, `FullDetails`, `InfoTip`, and `ExtendedTileInfo` schemas on `.crm`.
+- **Unified 3-DLL Installer, Per-User MFT Discovery & `--thumbnails-only` Option (`scripts/`, `tools/`, `src/VideoDecoderRegistry.cpp`)**:
+  - Bundled `CRMThumbnailProvider.dll`, `CRMMediaSource.dll`, and `CRMVideoDecoder.dll` across `scripts/build.ps1`, portable ZIPs, LZMS `Setup.exe`, `Install.exe`, `Uninstall.exe`, `install.ps1`, `update.ps1`, and `uninstall.ps1`.
+  - Added per-user `HKCU\SOFTWARE\Classes\MediaFoundation\Transforms` category & type registration in `src/VideoDecoderRegistry.cpp` so non-admin per-user installs are discoverable via `MFTEnumEx` and Media Foundation topologies, plus full cleanup in both `HKCU` and `HKLM`.
+  - Added an optional **Explorer thumbnails & properties only** checkbox in `tools/SetupUi.*` (`--thumbnails-only` / `--full-package` CLI flags and `-ThumbnailsOnly` PowerShell switch, storing `ThumbnailsOnly = 1` when enabled) so users can opt out of registering Media Foundation playback handlers cleanly.
+- **Headless `IMFMediaSession` Playback & Property Verification (`tests/cpp/test_mf_playback.cpp`, `tests/cpp/test_thumb.cpp`, `tests/`)**:
+  - Added `test_mf_playback.exe` verifying end-to-end `IMFMediaSession` + `MFCreateSampleGrabberSinkActivate` video (`NV12`) and synchronized PCM audio playback (`50` frames + `250 ms` A/V seek + `DllCanUnloadNow() == S_OK`) in both direct-DLL and registered `--com` (`MFCreateSourceResolver` + `MFTopoLoader`) modes on `256 KB` worker stacks, plus `test_thumb.exe --props` and `--thumbnails-only` E2E tests.
+
 ## v0.5.0
 
 - **Canon Log / HDR Color Engine, `.cube` 3D-LUTs & Authentic Playback Default (`src/CrmColorEngine.*`, `src/shaders/CrmDebayer.hlsl`, `src/CrmGpuDebayer.cpp`, `src/CrmFrameDecoder.*`, `src/CrmVideoDecoderMft.cpp`, `src/CrmMediaSource.cpp`)**:

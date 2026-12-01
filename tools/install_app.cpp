@@ -22,12 +22,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
     const int exitCode = crmsetup::RunCodecSetupApp(
         hInstance,
         [&](std::wstring& outErr) {
-            if (srcDir.empty() || !crmsetup::FileExists(srcDir + L"\\libraw.dll"))
+            if (srcDir.empty() ||
+                !crmsetup::FileExists(srcDir + L"\\" + crmsetup::kMediaSourceDllName) ||
+                !crmsetup::FileExists(srcDir + L"\\" + crmsetup::kVideoDecoderDllName) ||
+                !crmsetup::FileExists(srcDir + L"\\libraw.dll"))
             {
                 outErr = crmsetup::L(
-                    L"CRMThumbnailProvider.dll or libraw.dll was not found in the package folder.\n"
+                    L"Required codec files (CRMThumbnailProvider.dll, CRMMediaSource.dll, CRMVideoDecoder.dll, or libraw.dll) were not found in the package folder.\n"
                     L"Please extract the complete release ZIP before running Install.exe.",
-                    L"CRMThumbnailProvider.dll oder libraw.dll wurde im Paketordner nicht gefunden.\n"
+                    L"Erforderliche Codec-Dateien (CRMThumbnailProvider.dll, CRMMediaSource.dll, CRMVideoDecoder.dll oder libraw.dll) wurden im Paketordner nicht gefunden.\n"
                     L"Bitte entpacken Sie zuerst das vollständige Release-ZIP vor dem Start von Install.exe.");
                 return false;
             }
@@ -46,7 +49,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
             else
                 crmsetup::CleanupLegacyFilesInPlace(targetDir);
 
-            const wchar_t* requiredFiles[] = {crmsetup::kMainDllName, L"libraw.dll"};
+            const wchar_t* requiredFiles[] = {
+                crmsetup::kMainDllName,
+                crmsetup::kMediaSourceDllName,
+                crmsetup::kVideoDecoderDllName,
+                L"libraw.dll"};
             for (const wchar_t* name : requiredFiles)
             {
                 if (progress)

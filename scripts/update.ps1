@@ -10,13 +10,16 @@
     Reinstalls even if the installed version matches or exceeds the latest release.
 .PARAMETER CheckOnly
     Only checks and displays the installed vs. latest GitHub release version without making changes.
+.PARAMETER ThumbnailsOnly
+    Switches the installation to Explorer thumbnails & properties only (skips Media Foundation video/audio codec).
 #>
 [CmdletBinding()]
 param(
     [string]$SourceDir = "",
     [switch]$FromGitHub,
     [switch]$Force,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$ThumbnailsOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,8 +30,13 @@ function T([string]$En, [string]$De) { if ($IsGerman) { $De } else { $En } }
 
 $RepoApiUrl = "https://api.github.com/repos/felix-henry/windows-crm-raw-codec/releases/latest"
 $ClsidCodec = "{8B7C4E12-9F3A-4D65-A82C-19E4B07D3F21}"
+$ClsidPropHandler = "{A2C4E891-5D73-4F02-9B14-6E8A0D3C7519}"
+$ClsidMediaSource = "{D4E91F0A-6C2B-4B8E-9D1A-3F58C207E4A1}"
+$ClsidVideoDecoder = "{E7A3C519-2B48-4D91-A0E2-8C31F954B217}"
 $ThumbShellExGuid = "{E357FCCD-A995-4576-B01F-234630154E96}"
 $MainDllName = "CRMThumbnailProvider.dll"
+$MediaSourceDllName = "CRMMediaSource.dll"
+$VideoDecoderDllName = "CRMVideoDecoder.dll"
 
 $SystemDir = Join-Path $env:ProgramFiles "CRMCodec"
 $UserDir = Join-Path $env:LOCALAPPDATA "Programs\CRMCodec"
@@ -249,7 +257,7 @@ try {
     Clear-InstallDirectorySafe $TargetDir
 
     Write-Host (T "Updating files in $TargetDir..." "Aktualisiere Dateien in $TargetDir...") -ForegroundColor Cyan
-    foreach ($req in @($MainDllName, "libraw.dll")) {
+    foreach ($req in @($MainDllName, $MediaSourceDllName, $VideoDecoderDllName, "libraw.dll")) {
         $src = Join-Path $localCandidate $req
         if (-not (Test-Path $src)) {
             Write-Error (T "Missing required file: $src" "Benoetigte Datei fehlt: $src")
@@ -278,27 +286,67 @@ try {
     }
 
     $targetDll = Join-Path $TargetDir $MainDllName
+    $targetMediaSourceDll = Join-Path $TargetDir $MediaSourceDllName
+    $targetVideoDecoderDll = Join-Path $TargetDir $VideoDecoderDllName
     if ($TargetScope -eq "Machine") {
         & "$env:SystemRoot\System32\icacls.exe" "$TargetDir" /grant "*S-1-15-2-1:(OI)(CI)(RX)" /Q | Out-Null
-        $regArgs = "/s `"$targetDll`""
         $regHive = "HKLM:"
     } else {
-        $regArgs = "/s /n /i:user `"$targetDll`""
         $regHive = "HKCU:"
     }
 
-    $regProc = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList $regArgs -Wait -PassThru
+    $crmRegKey = "$regHive\SOFTWARE\CRMCodec"
+    $useThumbsOnly = $ThumbnailsOnly.IsPresent
+    if (-not $PSBoundParameters.ContainsKey("ThumbnailsOnly") -and (Test-Path $crmRegKey)) {
+        $existingThumbMode = (Get-ItemProperty -Path $crmRegKey -Name "ThumbnailsOnly" -ErrorAction SilentlyContinue).ThumbnailsOnly
+        if ($null -ne $existingThumbMode -and $existingThumbMode -ne 0) {
+            $useThumbsOnly = $true
+        }
+    }
+
+    $regArgsThumb = if ($TargetScope -eq "Machine") { "/s `"$targetDll`"" } else { "/s /n /i:user `"$targetDll`"" }
+    $regProc = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList $regArgsThumb -Wait -PassThru
     if ($regProc.ExitCode -ne 0) {
         Write-Error "$(T 'regsvr32 failed with exit code' 'regsvr32 ist fehlgeschlagen mit Exit-Code') $($regProc.ExitCode)."
         exit $regProc.ExitCode
     }
 
+    if (-not $useThumbsOnly) {
+        foreach ($mfDll in @($targetMediaSourceDll, $targetVideoDecoderDll)) {
+            $regArgsMf = if ($TargetScope -eq "Machine") { "/s `"$mfDll`"" } else { "/s /n /i:user `"$mfDll`"" }
+            $mfProc = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList $regArgsMf -Wait -PassThru
+            if ($mfProc.ExitCode -ne 0) {
+                Write-Error "$(T 'regsvr32 failed for' 'regsvr32 fehlgeschlagen fuer') ${mfDll}: $($mfProc.ExitCode)."
+                exit $mfProc.ExitCode
+            }
+        }
+    } else {
+        foreach ($mfDll in @($targetMediaSourceDll, $targetVideoDecoderDll)) {
+            if (Test-Path $mfDll) {
+                $unArgsMf = if ($TargetScope -eq "Machine") { "/u /s `"$mfDll`"" } else { "/u /s /n /i:user `"$mfDll`"" }
+                Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList $unArgsMf -Wait -PassThru | Out-Null
+            }
+        }
+        New-Item -Path $crmRegKey -Force | Out-Null
+        New-ItemProperty -Path $crmRegKey -Name "ThumbnailsOnly" -PropertyType DWord -Value 1 -Force | Out-Null
+    }
+
     $clsidReg = "$regHive\SOFTWARE\Classes\CLSID\$ClsidCodec"
+    $propClsidReg = "$regHive\SOFTWARE\Classes\CLSID\$ClsidPropHandler"
     $extShellEx = "$regHive\SOFTWARE\Classes\.crm\ShellEx\$ThumbShellExGuid"
     $assocShellEx = "$regHive\SOFTWARE\Classes\SystemFileAssociations\.crm\ShellEx\$ThumbShellExGuid"
-    if (-not (Test-Path "$clsidReg\InprocServer32") -or -not (Test-Path $extShellEx) -or -not (Test-Path $assocShellEx)) {
+    $propExtKey = "$regHive\SOFTWARE\Microsoft\Windows\CurrentVersion\PropertySystem\PropertyHandlers\.crm"
+    if (-not (Test-Path "$clsidReg\InprocServer32") -or -not (Test-Path "$propClsidReg\InprocServer32") -or
+        -not (Test-Path $extShellEx) -or -not (Test-Path $assocShellEx) -or -not (Test-Path $propExtKey)) {
         Write-Error (T ".crm Shell registry verification failed after update." ".crm Shell-Registry-Pruefung nach dem Update fehlgeschlagen.")
         exit 1
+    }
+    if (-not $useThumbsOnly) {
+        if (-not (Test-Path "$regHive\SOFTWARE\Classes\CLSID\$ClsidMediaSource\InprocServer32") -or
+            -not (Test-Path "$regHive\SOFTWARE\Classes\CLSID\$ClsidVideoDecoder\InprocServer32")) {
+            Write-Error (T "Media Foundation codec registry verification failed after update." "Media-Foundation-Registry-Pruefung nach dem Update fehlgeschlagen.")
+            exit 1
+        }
     }
 
     $uninstKey = "$regHive\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CRMCodec"

@@ -1,8 +1,10 @@
 #include "ClassFactory.h"
+#include "CrmPropertyHandler.h"
 #include "CrmThumbnailProvider.h"
+#include "Guid.h"
 #include <new>
 
-CrmClassFactory::CrmClassFactory()
+CrmClassFactory::CrmClassFactory(REFCLSID clsid) : clsid_(clsid)
 {
     ModuleAddRef();
 }
@@ -50,13 +52,27 @@ HRESULT STDMETHODCALLTYPE CrmClassFactory::CreateInstance(IUnknown* pUnkOuter, R
     if (pUnkOuter != nullptr)
         return CLASS_E_NOAGGREGATION;
 
-    CrmThumbnailProvider* provider = new (std::nothrow) CrmThumbnailProvider();
-    if (!provider)
-        return E_OUTOFMEMORY;
+    if (clsid_ == CLSID_CRMThumbnailProvider)
+    {
+        auto* provider = new (std::nothrow) CrmThumbnailProvider();
+        if (!provider)
+            return E_OUTOFMEMORY;
+        const HRESULT hr = provider->QueryInterface(riid, ppvObject);
+        provider->Release();
+        return hr;
+    }
 
-    const HRESULT hr = provider->QueryInterface(riid, ppvObject);
-    provider->Release();
-    return hr;
+    if (clsid_ == CLSID_CRMPropertyHandler)
+    {
+        auto* handler = new (std::nothrow) CrmPropertyHandler();
+        if (!handler)
+            return E_OUTOFMEMORY;
+        const HRESULT hr = handler->QueryInterface(riid, ppvObject);
+        handler->Release();
+        return hr;
+    }
+
+    return CLASS_E_CLASSNOTAVAILABLE;
 }
 
 HRESULT STDMETHODCALLTYPE CrmClassFactory::LockServer(BOOL fLock)

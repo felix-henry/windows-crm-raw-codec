@@ -86,15 +86,21 @@ function Assert-RegisteredShellWorks {
         [string]$ExpectedDir,
         [string]$TestThumbExe,
         $LocalCrm,
-        [string]$TempOutDir
+        [string]$TempOutDir,
+        [switch]$ThumbnailsOnly
     )
     $clsidGuid = "{8B7C4E12-9F3A-4D65-A82C-19E4B07D3F21}"
+    $propGuid = "{A2C4E891-5D73-4F02-9B14-6E8A0D3C7519}"
+    $srcGuid = "{D4E91F0A-6C2B-4B8E-9D1A-3F58C207E4A1}"
+    $decGuid = "{E7A3C519-2B48-4D91-A0E2-8C31F954B217}"
     $shellExGuid = "{E357FCCD-A995-4576-B01F-234630154E96}"
     $inproc = "$HivePrefix\SOFTWARE\Classes\CLSID\$clsidGuid\InprocServer32"
+    $propInproc = "$HivePrefix\SOFTWARE\Classes\CLSID\$propGuid\InprocServer32"
+    $propExt = "$HivePrefix\SOFTWARE\Microsoft\Windows\CurrentVersion\PropertySystem\PropertyHandlers\.crm"
     $extShellEx = "$HivePrefix\SOFTWARE\Classes\.crm\ShellEx\$shellExGuid"
     $assocShellEx = "$HivePrefix\SOFTWARE\Classes\SystemFileAssociations\.crm\ShellEx\$shellExGuid"
     $uninst = "$HivePrefix\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CRMCodec"
-    foreach ($rk in @($inproc, $extShellEx, $assocShellEx, $uninst)) {
+    foreach ($rk in @($inproc, $propInproc, $propExt, $extShellEx, $assocShellEx, $uninst)) {
         if (-not (Test-Path $rk)) {
             throw "[$ScopeLabel] Missing expected registry key: $rk"
         }
@@ -103,6 +109,21 @@ function Assert-RegisteredShellWorks {
     $expectedDll = Join-Path $ExpectedDir "CRMThumbnailProvider.dll"
     if ([System.IO.Path]::GetFullPath($regDll) -ine [System.IO.Path]::GetFullPath($expectedDll)) {
         throw "[$ScopeLabel] InprocServer32 mismatch: expected $expectedDll, got $regDll"
+    }
+
+    $srcInproc = "$HivePrefix\SOFTWARE\Classes\CLSID\$srcGuid\InprocServer32"
+    $decInproc = "$HivePrefix\SOFTWARE\Classes\CLSID\$decGuid\InprocServer32"
+    $bshCrm = "$HivePrefix\SOFTWARE\Microsoft\Windows Media Foundation\ByteStreamHandlers\.crm"
+    if ($ThumbnailsOnly) {
+        if ((Test-Path $srcInproc) -or (Test-Path $decInproc)) {
+            throw "[$ScopeLabel] Thumbnails-only mode should not register Media Foundation Source/Decoder CLSIDs"
+        }
+    } else {
+        foreach ($mfk in @($srcInproc, $decInproc, $bshCrm)) {
+            if (-not (Test-Path $mfk)) {
+                throw "[$ScopeLabel] Missing expected Media Foundation registry key: $mfk"
+            }
+        }
     }
 
     if ($LocalCrm -and (Test-Path $TestThumbExe)) {
@@ -117,10 +138,30 @@ function Assert-RegisteredShellWorks {
         if (-not (Test-Path $shellOut) -or (Get-Item $shellOut).Length -le 0) {
             throw "[$ScopeLabel] Live Windows Shell test did not produce PNG output."
         }
+        $propLines = & $TestThumbExe --props $LocalCrm.FullName 2>&1
+        $ecProp = $LASTEXITCODE
+        $propLines | ForEach-Object { Write-Host "   [$ScopeLabel] $_" }
+        if ($ecProp -ne 0) { throw "[$ScopeLabel] Live Windows Shell PropertyStore failed with exit code $ecProp" }
     } elseif (Test-Path $TestThumbExe) {
         $comLines = & $TestThumbExe --com-check 2>&1
         $ec = $LASTEXITCODE
         $comLines | ForEach-Object { Write-Host "   [$ScopeLabel] $_" }
         if ($ec -ne 0) { throw "[$ScopeLabel] test_thumb.exe --com-check failed with exit code $ec" }
+    }
+
+    if (-not $ThumbnailsOnly) {
+        $testPlaybackExe = Join-Path (Split-Path -Parent $TestThumbExe) "test_mf_playback.exe"
+        if (Test-Path $testPlaybackExe) {
+            $mfComLines = & $testPlaybackExe --com-check 2>&1
+            $ecMfCom = $LASTEXITCODE
+            $mfComLines | ForEach-Object { Write-Host "   [$ScopeLabel] $_" }
+            if ($ecMfCom -ne 0) { throw "[$ScopeLabel] test_mf_playback.exe --com-check failed with exit code $ecMfCom" }
+            if ($LocalCrm) {
+                $mfPlayLines = & $testPlaybackExe $LocalCrm.FullName --com --frames 25 --seek-ms 250 --low-stack 2>&1
+                $ecMfPlay = $LASTEXITCODE
+                $mfPlayLines | ForEach-Object { Write-Host "   [$ScopeLabel] $_" }
+                if ($ecMfPlay -ne 0) { throw "[$ScopeLabel] Live COM IMFMediaSession playback failed with exit code $ecMfPlay" }
+            }
+        }
     }
 }

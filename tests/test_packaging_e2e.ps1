@@ -44,12 +44,12 @@ if (Test-Path $ctx.DistDir) {
                 $s.Dispose()
                 [void]$entryNames.Add($e.FullName)
             }
-            foreach ($req in @("CRMThumbnailProvider.dll", "libraw.dll", "Install.exe", "Uninstall.exe", "crm_probe.exe", "LICENSE", "THIRD_PARTY_NOTICES.md", "scripts/install.ps1", "scripts/uninstall.ps1", "scripts/update.ps1")) {
+            foreach ($req in @("CRMThumbnailProvider.dll", "CRMMediaSource.dll", "CRMVideoDecoder.dll", "libraw.dll", "Install.exe", "Uninstall.exe", "crm_probe.exe", "LICENSE", "THIRD_PARTY_NOTICES.md", "scripts/install.ps1", "scripts/uninstall.ps1", "scripts/update.ps1")) {
                 if (-not $entryNames.Contains($req)) {
                     throw "Portable ZIP missing required entry: $req"
                 }
             }
-            foreach ($forbidden in @("test_thumb.exe", "test_mf_source.exe", "test_mf_decoder.exe")) {
+            foreach ($forbidden in @("test_thumb.exe", "test_mf_source.exe", "test_mf_decoder.exe", "test_mf_playback.exe")) {
                 if ($entryNames.Contains($forbidden)) {
                     throw "Portable ZIP must not ship internal test binary: $forbidden"
                 }
@@ -75,19 +75,37 @@ if (-not (Test-Path $setupExe)) {
 $testThumbExe = Join-Path $ctx.BuildBin "test_thumb.exe"
 $localCrm = Get-FirstLocalCrmSample -RepoRoot $ctx.RepoRoot
 $clsidGuid = "{8B7C4E12-9F3A-4D65-A82C-19E4B07D3F21}"
+$propClsidGuid = "{A2C4E891-5D73-4F02-9B14-6E8A0D3C7519}"
+$srcClsidGuid = "{D4E91F0A-6C2B-4B8E-9D1A-3F58C207E4A1}"
+$decClsidGuid = "{E7A3C519-2B48-4D91-A0E2-8C31F954B217}"
 $tmpE2eDir = Join-Path $env:TEMP "CRME2E_$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force $tmpE2eDir | Out-Null
 
 $userDir = Join-Path $env:LOCALAPPDATA "Programs\CRMCodec"
 $userUninstall = Join-Path $userDir "Uninstall.exe"
 $hkcuClsid = "HKCU:\SOFTWARE\Classes\CLSID\$clsidGuid"
+$hkcuSrcClsid = "HKCU:\SOFTWARE\Classes\CLSID\$srcClsidGuid"
+$hkcuDecClsid = "HKCU:\SOFTWARE\Classes\CLSID\$decClsidGuid"
 
 try {
     Invoke-WithHkcuThumbMode -Mode $null -ScriptBlock {
-        # Per-User Setup install + Live Shell / COM verification
+        # Per-User Setup install + Live Shell / PropertyStore / MF COM Playback verification
         $p = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet" -Wait -PassThru
         if ($p.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet failed with $($p.ExitCode)" }
         Assert-RegisteredShellWorks "PerUser" "HKCU:" $userDir $testThumbExe $localCrm $tmpE2eDir
+
+        # Thumbnails-only toggle E2E (--thumbnails-only -> cleanly unregisters MF Source/MFT while preserving Thumbnails + Properties)
+        $pThumbsOnly = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet --thumbnails-only" -Wait -PassThru
+        if ($pThumbsOnly.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet --thumbnails-only failed with $($pThumbsOnly.ExitCode)" }
+        $thumbsOnlyVal = (Get-ItemProperty -Path "HKCU:\SOFTWARE\CRMCodec" -Name "ThumbnailsOnly" -ErrorAction SilentlyContinue).ThumbnailsOnly
+        if ($thumbsOnlyVal -ne 1) { throw "Setup.exe --thumbnails-only did not set ThumbnailsOnly=1 (got '$thumbsOnlyVal')" }
+        Assert-RegisteredShellWorks "PerUser-ThumbsOnly" "HKCU:" $userDir $testThumbExe $localCrm $tmpE2eDir -ThumbnailsOnly
+        Remove-ItemProperty -Path "HKCU:\SOFTWARE\CRMCodec" -Name "ThumbnailsOnly" -ErrorAction SilentlyContinue
+
+        # Restore full package before LUT & Lock-Safe Swap tests
+        $pFull = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet --full-package" -Wait -PassThru
+        if ($pFull.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet --full-package failed with $($pFull.ExitCode)" }
+        Assert-RegisteredShellWorks "PerUser-RestoredFull" "HKCU:" $userDir $testThumbExe $localCrm $tmpE2eDir
 
         # Installer --thumb-lut / --video-lut preferences & HKCU Registry Tuning
         Invoke-WithHkcuThumbMode -Mode $null -ScriptBlock {
@@ -153,22 +171,31 @@ try {
         if (-not (Test-Path $userUninstall)) { throw "Missing $userUninstall" }
         $pUn = Start-Process -FilePath $userUninstall -ArgumentList "/quiet --currentuser" -Wait -PassThru
         if ($pUn.ExitCode -ne 0) { throw "Per-user Uninstall.exe /quiet failed with $($pUn.ExitCode)" }
-        if ((Test-Path $hkcuClsid) -or (Test-Path (Join-Path $userDir "CRMThumbnailProvider.dll")) -or (Test-Path (Join-Path $userDir "libraw.dll"))) {
-            throw "Per-user uninstall left codec artifacts behind (hkcu=$(Test-Path $hkcuClsid), dll=$(Test-Path (Join-Path $userDir 'CRMThumbnailProvider.dll')))"
+        if ((Test-Path $hkcuClsid) -or
+            (Test-Path "HKCU:\SOFTWARE\Classes\CLSID\$propClsidGuid") -or
+            (Test-Path $hkcuSrcClsid) -or
+            (Test-Path $hkcuDecClsid) -or
+            (Test-Path (Join-Path $userDir "CRMThumbnailProvider.dll")) -or
+            (Test-Path (Join-Path $userDir "CRMMediaSource.dll")) -or
+            (Test-Path (Join-Path $userDir "CRMVideoDecoder.dll")) -or
+            (Test-Path (Join-Path $userDir "libraw.dll"))) {
+            throw "Per-user uninstall left codec artifacts behind (hkcu=$(Test-Path $hkcuClsid), src=$(Test-Path $hkcuSrcClsid), dec=$(Test-Path $hkcuDecClsid), dll=$(Test-Path (Join-Path $userDir 'CRMThumbnailProvider.dll')))"
         }
-        Write-Host "   Per-User Setup + Shell/COM + Tuning + Lock-Safe Swap + Uninstall: OK" -ForegroundColor Green
+        Write-Host "   Per-User Setup + Shell/Props/MF-COM + ThumbnailsOnly + Lock-Safe Swap + Uninstall: OK" -ForegroundColor Green
 
         # Machine-Wide Setup install + shadowing HKCU cleanup (if elevated, e.g. CI runners)
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         $principal = New-Object Security.Principal.WindowsPrincipal($identity)
         if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-            New-Item -Path "$hkcuClsid\InprocServer32" -Force | Out-Null
-            Set-ItemProperty -Path "$hkcuClsid\InprocServer32" -Name "(default)" -Value "C:\NonExistent\OldCodec.dll"
+            foreach ($oldClsid in @($hkcuClsid, $hkcuSrcClsid, $hkcuDecClsid)) {
+                New-Item -Path "$oldClsid\InprocServer32" -Force | Out-Null
+                Set-ItemProperty -Path "$oldClsid\InprocServer32" -Name "(default)" -Value "C:\NonExistent\OldCodec.dll"
+            }
 
             $pSys = Start-Process -FilePath $setupExe -ArgumentList "/ALLUSERS /quiet" -Wait -PassThru
             if ($pSys.ExitCode -ne 0) { throw "Setup.exe /ALLUSERS /quiet failed with $($pSys.ExitCode)" }
-            if (Test-Path $hkcuClsid) {
-                throw "System-wide Setup did not clean up shadowing HKCU CLSID registration!"
+            if ((Test-Path $hkcuClsid) -or (Test-Path $hkcuSrcClsid) -or (Test-Path $hkcuDecClsid)) {
+                throw "System-wide Setup did not clean up shadowing HKCU CLSID registrations!"
             }
             $sysDir = Join-Path $env:ProgramFiles "CRMCodec"
             Assert-RegisteredShellWorks "MachineWide" "HKLM:" $sysDir $testThumbExe $localCrm $tmpE2eDir
@@ -177,7 +204,13 @@ try {
             $pSysUn = Start-Process -FilePath $sysUn -ArgumentList "/quiet" -Wait -PassThru
             if ($pSysUn.ExitCode -ne 0) { throw "Machine-wide Uninstall.exe /quiet failed with $($pSysUn.ExitCode)" }
             $hklmClsid = "HKLM:\SOFTWARE\Classes\CLSID\$clsidGuid"
-            if ((Test-Path $hklmClsid) -or (Test-Path (Join-Path $sysDir "CRMThumbnailProvider.dll")) -or (Test-Path (Join-Path $sysDir "libraw.dll"))) {
+            $hklmSrcClsid = "HKLM:\SOFTWARE\Classes\CLSID\$srcClsidGuid"
+            $hklmDecClsid = "HKLM:\SOFTWARE\Classes\CLSID\$decClsidGuid"
+            if ((Test-Path $hklmClsid) -or (Test-Path $hklmSrcClsid) -or (Test-Path $hklmDecClsid) -or
+                (Test-Path (Join-Path $sysDir "CRMThumbnailProvider.dll")) -or
+                (Test-Path (Join-Path $sysDir "CRMMediaSource.dll")) -or
+                (Test-Path (Join-Path $sysDir "CRMVideoDecoder.dll")) -or
+                (Test-Path (Join-Path $sysDir "libraw.dll"))) {
                 throw "Machine-wide uninstall left codec artifacts behind!"
             }
             Write-Host "   Machine-Wide Setup + Shadowing HKCU Cleanup + Uninstall: OK" -ForegroundColor Green

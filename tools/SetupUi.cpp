@@ -21,7 +21,7 @@ namespace
 constexpr UINT kMsgProgress = WM_APP + 101;
 constexpr UINT kMsgWorkerDone = WM_APP + 102;
 constexpr float kBaseClientW = 620.0f;
-constexpr float kBaseClientH = 540.0f;
+constexpr float kBaseClientH = 576.0f;
 constexpr float kFooterTop = kBaseClientH - 66.0f;
 constexpr float kFooterBtnTop = kFooterTop + 16.0f;
 constexpr float kFooterBtnBottom = kFooterBtnTop + 34.0f;
@@ -80,6 +80,7 @@ enum class HitId
     CardAllUsers,
     CheckThumbLut,
     CheckVideoLut,
+    CheckThumbnailsOnly,
     BtnPrimary,
     BtnSecondary,
     BtnSwitchToUninstall,
@@ -114,6 +115,7 @@ public:
     bool setupHasSystemInstall = false;
     bool applyThumbLut = false;
     bool applyVideoLut = false;
+    bool thumbnailsOnly = false;
     bool autoStart = false;
     bool finishRequiresElevation = false;
 
@@ -125,7 +127,7 @@ public:
     std::wstring archStr;
 
     std::function<bool(bool)> needsElevSetup;
-    std::function<void(bool, bool, bool, const ProgressReporter&, bool&, std::wstring&, std::wstring&)> setupWorker;
+    std::function<void(bool, bool, bool, bool, const ProgressReporter&, bool&, std::wstring&, std::wstring&)> setupWorker;
 
     std::function<bool(bool)> needsElevUninstall;
     std::function<void(bool, const ProgressReporter&, bool&, std::wstring&, std::wstring&)> uninstallWorker;
@@ -581,33 +583,54 @@ public:
             adminDir,
             L(L"Administrator rights required", L"Erfordert Administratorrechte"));
 
-        // Clear horizontal separator separating required location choice from optional Viewing-LUT toggles
+        // Clear horizontal separator separating required location choice from options & toggles
         ID2D1SolidColorBrush* br = nullptr;
         if (SUCCEEDED(rt->CreateSolidColorBrush(Rgb(0x2E2E2Eu), &br)))
         {
-            rt->DrawLine(D2D1::Point2F(24.0f, 274.0f), D2D1::Point2F(596.0f, 274.0f), br, 1.0f);
+            rt->DrawLine(D2D1::Point2F(24.0f, 270.0f), D2D1::Point2F(596.0f, 270.0f), br, 1.0f);
             br->Release();
         }
 
         DrawTextBlock(
-            L(L"Log/HDR Viewing-LUTs (optional)", L"Log/HDR Viewing-LUTs (optional)"),
-            fmtHeading, D2D1::RectF(24.0f, 288.0f, 596.0f, 309.0f), 0xE6E6E6u);
+            L(L"Options & Log/HDR Viewing-LUTs", L"Optionen & Log/HDR Viewing-LUTs"),
+            fmtHeading, D2D1::RectF(24.0f, 282.0f, 596.0f, 303.0f), 0xE6E6E6u);
 
         DrawCheckboxRow(
             HitId::CheckThumbLut,
-            314.0f,
+            306.0f,
             applyThumbLut,
             L(L"Apply automatic Viewing-LUT to Log/HDR Explorer thumbnails", L"Log/HDR in Explorer-Vorschaubildern per Viewing-LUT korrigieren"),
             L(L"Leave unchecked to keep CLog2, CLog3, PQ and HLG previews authentic as shot.", L"Deaktiviert lassen, damit CLog2-, CLog3-, PQ- & HLG-Thumbnails originalgetreu bleiben."));
 
         DrawCheckboxRow(
             HitId::CheckVideoLut,
-            380.0f,
+            364.0f,
             applyVideoLut,
             L(L"Apply automatic Viewing-LUT during video playback", L"Log/HDR bei der Video-Wiedergabe per Viewing-LUT korrigieren"),
-            L(L"Leave unchecked to play back CLog2, CLog3, PQ and HLG videos authentic as shot.", L"Deaktiviert lassen, um CLog2-, CLog3-, PQ- & HLG-Videos originalgetreu abzuspielen."));
+            thumbnailsOnly
+                ? L(L"Inactive while Explorer thumbnails-only mode is selected below.", L"Inaktiv, solange unten der reine Thumbnail-Modus gewählt ist.")
+                : L(L"Leave unchecked to play back CLog2, CLog3, PQ and HLG videos authentic as shot.", L"Deaktiviert lassen, um CLog2-, CLog3-, PQ- & HLG-Videos originalgetreu abzuspielen."));
 
-        DrawFooterBar(canSwitchToUninstall ? nullptr : L(L"Explorer .CRM thumbnails & video playback", L"Explorer .CRM-Thumbnails & Video-Wiedergabe"));
+        ID2D1SolidColorBrush* subBr = nullptr;
+        if (SUCCEEDED(rt->CreateSolidColorBrush(Rgb(0x2A2A2Au), &subBr)))
+        {
+            rt->DrawLine(D2D1::Point2F(24.0f, 424.0f), D2D1::Point2F(596.0f, 424.0f), subBr, 1.0f);
+            subBr->Release();
+        }
+
+        DrawCheckboxRow(
+            HitId::CheckThumbnailsOnly,
+            430.0f,
+            thumbnailsOnly,
+            L(L"Explorer thumbnails & properties only (skip video/audio codec)", L"Nur Explorer-Thumbnails & Metadaten (ohne Video-/Audio-Codec)"),
+            L(L"Leave unchecked for full .CRM video/audio playback in Windows media apps.", L"Deaktiviert lassen für vollständige .CRM-Video-/Audio-Wiedergabe unter Windows."));
+
+        DrawFooterBar(
+            canSwitchToUninstall
+                ? nullptr
+                : (thumbnailsOnly
+                       ? L(L"Explorer .CRM thumbnails & properties", L"Explorer .CRM-Thumbnails & Metadaten")
+                       : L(L"Explorer .CRM thumbnails, properties & playback", L"Explorer .CRM-Thumbnails, Metadaten & Playback")));
         if (canSwitchToUninstall)
         {
             DrawButton(
@@ -841,10 +864,11 @@ public:
             const bool targetAll = allUsers;
             const bool targetThumbLut = applyThumbLut;
             const bool targetVideoLut = applyVideoLut;
-            workerThread = std::thread([this, targetAll, targetThumbLut, targetVideoLut, reporter]() {
+            const bool targetThumbsOnly = thumbnailsOnly;
+            workerThread = std::thread([this, targetAll, targetThumbLut, targetVideoLut, targetThumbsOnly, reporter]() {
                 CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
                 auto* done = new WorkerDonePayload{};
-                setupWorker(targetAll, targetThumbLut, targetVideoLut, reporter, done->success, done->title, done->body);
+                setupWorker(targetAll, targetThumbLut, targetVideoLut, targetThumbsOnly, reporter, done->success, done->title, done->body);
                 CoUninitialize();
                 PostMessageW(hwnd, kMsgWorkerDone, 0, reinterpret_cast<LPARAM>(done));
             });
@@ -876,6 +900,11 @@ public:
             if (!isUninstall && id == HitId::CheckVideoLut)
             {
                 applyVideoLut = !applyVideoLut;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            if (!isUninstall && id == HitId::CheckThumbnailsOnly)
+            {
+                thumbnailsOnly = !thumbnailsOnly;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             if (!isUninstall && id == HitId::BtnSwitchToUninstall)
@@ -1127,6 +1156,7 @@ int RunSetupWizardWindow(const SetupWizardParams& params, SetupUiResult& outChoi
     win->savedSetupAllUsers = params.initialAllUsers;
     win->applyThumbLut = params.initialThumbLut;
     win->applyVideoLut = params.initialVideoLut;
+    win->thumbnailsOnly = params.initialThumbnailsOnly;
     win->autoStart = params.autoStart;
     win->setupHasUserInstall = params.hasUserInstall;
     win->setupHasSystemInstall = params.hasSystemInstall;
@@ -1151,6 +1181,7 @@ int RunSetupWizardWindow(const SetupWizardParams& params, SetupUiResult& outChoi
     outChoice.allUsers = win->allUsers;
     outChoice.applyThumbLut = win->applyThumbLut;
     outChoice.applyVideoLut = win->applyVideoLut;
+    outChoice.thumbnailsOnly = win->thumbnailsOnly;
     outChoice.forUninstall = win->isUninstall;
     return win->exitCode;
 }

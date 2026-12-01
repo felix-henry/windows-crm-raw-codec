@@ -1,12 +1,14 @@
 <#
 .SYNOPSIS
-    Installs and registers CRMThumbnailProvider.dll (x64/ARM64) as a Windows Explorer thumbnail provider for .crm files.
+    Installs and registers the Canon CRM codec DLLs (x64/ARM64): Explorer thumbnails/properties and Media Foundation playback.
 .PARAMETER DllPath
     Optional path to the compiled CRMThumbnailProvider.dll.
 .PARAMETER PerUser
     Installs and registers per-user under %LocalAppData%\Programs\CRMCodec & HKCU without Administrator rights.
 .PARAMETER InPlace
-    Registers the DLL directly in the build/package folder instead of copying to Program Files\CRMCodec.
+    Registers the DLLs directly in the build/package folder instead of copying to Program Files\CRMCodec.
+.PARAMETER ThumbnailsOnly
+    Registers only Explorer .crm thumbnails and metadata properties (skips Media Foundation video/audio playback).
 .PARAMETER RestartExplorer
     Gracefully restarts explorer.exe in the user context to flush cached thumbnails immediately.
 #>
@@ -15,6 +17,7 @@ param(
     [string]$DllPath = "",
     [switch]$PerUser,
     [switch]$InPlace,
+    [switch]$ThumbnailsOnly,
     [switch]$RestartExplorer
 )
 
@@ -24,6 +27,9 @@ $IsGerman = ([System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLa
 function T([string]$En, [string]$De) { if ($IsGerman) { $De } else { $En } }
 
 $ClsidCodec = "{8B7C4E12-9F3A-4D65-A82C-19E4B07D3F21}"
+$ClsidPropHandler = "{A2C4E891-5D73-4F02-9B14-6E8A0D3C7519}"
+$ClsidMediaSource = "{D4E91F0A-6C2B-4B8E-9D1A-3F58C207E4A1}"
+$ClsidVideoDecoder = "{E7A3C519-2B48-4D91-A0E2-8C31F954B217}"
 $ThumbShellExGuid = "{E357FCCD-A995-4576-B01F-234630154E96}"
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -160,9 +166,19 @@ if ($InPlace) {
         Get-ChildItem -Path $TargetDir -Filter "*.old.*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
     $TargetDll = Join-Path $TargetDir "CRMThumbnailProvider.dll"
+    $TargetMediaSourceDll = Join-Path $TargetDir "CRMMediaSource.dll"
+    $TargetVideoDecoderDll = Join-Path $TargetDir "CRMVideoDecoder.dll"
     $TargetLibRaw = Join-Path $TargetDir "libraw.dll"
+    $SrcMediaSourceDll = Join-Path $SourceDir "CRMMediaSource.dll"
+    $SrcVideoDecoderDll = Join-Path $SourceDir "CRMVideoDecoder.dll"
+    if (-not $ThumbnailsOnly -and (-not (Test-Path $SrcMediaSourceDll) -or -not (Test-Path $SrcVideoDecoderDll))) {
+        Write-Error (T "CRMMediaSource.dll or CRMVideoDecoder.dll not found alongside CRMThumbnailProvider.dll." "CRMMediaSource.dll oder CRMVideoDecoder.dll wurde nicht neben CRMThumbnailProvider.dll gefunden.")
+        exit 1
+    }
     try {
         Copy-FileSafe $DllPath $TargetDll
+        if (Test-Path $SrcMediaSourceDll) { Copy-FileSafe $SrcMediaSourceDll $TargetMediaSourceDll }
+        if (Test-Path $SrcVideoDecoderDll) { Copy-FileSafe $SrcVideoDecoderDll $TargetVideoDecoderDll }
         Copy-FileSafe $LibRawDll $TargetLibRaw
         if (Test-Path $VcompDll) {
             Copy-FileSafe $VcompDll (Join-Path $TargetDir "vcomp140.dll")
@@ -192,14 +208,32 @@ if ($InPlace) {
         exit 1
     }
 }
+if ($InPlace) {
+    $TargetMediaSourceDll = Join-Path $TargetDir "CRMMediaSource.dll"
+    $TargetVideoDecoderDll = Join-Path $TargetDir "CRMVideoDecoder.dll"
+}
 
 if (-not $PerUser) {
     foreach ($hkcuKey in @(
         "HKCU:\SOFTWARE\Classes\CLSID\$ClsidCodec",
+        "HKCU:\SOFTWARE\Classes\CLSID\$ClsidPropHandler",
+        "HKCU:\SOFTWARE\Classes\CLSID\$ClsidMediaSource",
+        "HKCU:\SOFTWARE\Classes\CLSID\$ClsidVideoDecoder",
+        "HKCU:\SOFTWARE\Classes\MediaFoundation\Transforms\e7a3c519-2b48-4d91-a0e2-8c31f954b217",
+        "HKCU:\SOFTWARE\Classes\MediaFoundation\Transforms\Categories\d6c02d4b-6833-45b4-971a-05a4b04bab91\e7a3c519-2b48-4d91-a0e2-8c31f954b217",
+        "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\PropertySystem\PropertyHandlers\.crm",
         "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\CRMCodec"
     )) {
         if (Test-Path $hkcuKey) {
             Remove-Item -Path $hkcuKey -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    foreach ($bshKey in @(
+        "HKCU:\SOFTWARE\Microsoft\Windows Media Foundation\ByteStreamHandlers\.crm",
+        "HKCU:\SOFTWARE\Microsoft\Windows Media Foundation\ByteStreamHandlers\video/x-canon-crm"
+    )) {
+        if (Test-Path $bshKey) {
+            Remove-ItemProperty -Path $bshKey -Name $ClsidMediaSource -Force -ErrorAction SilentlyContinue
         }
     }
     $OldUserDir = Join-Path $env:LOCALAPPDATA "Programs\CRMCodec"
@@ -211,33 +245,73 @@ if (-not $PerUser) {
 }
 Write-Host "   DLL: $TargetDll" -ForegroundColor Gray
 
-Write-Host (T "[3/5] Registering .crm Shell handler via regsvr32..." "[3/5] Registriere .crm Shell-Handler via regsvr32...") -ForegroundColor Cyan
-$regArgs = if ($PerUser) { "/s /n /i:user `"$TargetDll`"" } else { "/s `"$TargetDll`"" }
-$regProc = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList $regArgs -Wait -PassThru
+Write-Host (T "[3/5] Registering .crm Shell & Media Foundation handlers via regsvr32..." "[3/5] Registriere .crm Shell- & Media-Foundation-Handler via regsvr32...") -ForegroundColor Cyan
+$regArgsThumb = if ($PerUser) { "/s /n /i:user `"$TargetDll`"" } else { "/s `"$TargetDll`"" }
+$regProc = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList $regArgsThumb -Wait -PassThru
 if ($regProc.ExitCode -ne 0) {
     Write-Error "$(T 'regsvr32 failed with exit code' 'regsvr32 ist fehlgeschlagen mit Exit-Code') $($regProc.ExitCode)."
     exit $regProc.ExitCode
 }
 
-Write-Host (T "[4/5] Verifying .crm Shell registry entries..." "[4/5] Verifiziere .crm Shell-Registry-Eintraege...") -ForegroundColor Cyan
 $hive = if ($PerUser) { "HKCU:" } else { "HKLM:" }
+$crmRegKey = "$hive\SOFTWARE\CRMCodec"
+if (-not $ThumbnailsOnly) {
+    foreach ($mfDll in @($TargetMediaSourceDll, $TargetVideoDecoderDll)) {
+        if (-not (Test-Path $mfDll)) {
+            Write-Error (T "Missing Media Foundation binary: $mfDll" "Media-Foundation-DLL fehlt: $mfDll")
+            exit 1
+        }
+        $regArgsMf = if ($PerUser) { "/s /n /i:user `"$mfDll`"" } else { "/s `"$mfDll`"" }
+        $mfProc = Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList $regArgsMf -Wait -PassThru
+        if ($mfProc.ExitCode -ne 0) {
+            Write-Error "$(T 'regsvr32 failed for' 'regsvr32 fehlgeschlagen fuer') ${mfDll}: $($mfProc.ExitCode)."
+            exit $mfProc.ExitCode
+        }
+    }
+    if (Test-Path $crmRegKey) {
+        Remove-ItemProperty -Path $crmRegKey -Name "ThumbnailsOnly" -Force -ErrorAction SilentlyContinue
+    }
+} else {
+    foreach ($mfDll in @($TargetMediaSourceDll, $TargetVideoDecoderDll)) {
+        if (Test-Path $mfDll) {
+            $unArgsMf = if ($PerUser) { "/u /s /n /i:user `"$mfDll`"" } else { "/u /s `"$mfDll`"" }
+            Start-Process -FilePath "$env:SystemRoot\System32\regsvr32.exe" -ArgumentList $unArgsMf -Wait -PassThru | Out-Null
+        }
+    }
+    New-Item -Path $crmRegKey -Force | Out-Null
+    New-ItemProperty -Path $crmRegKey -Name "ThumbnailsOnly" -PropertyType DWord -Value 1 -Force | Out-Null
+}
+
+Write-Host (T "[4/5] Verifying .crm Shell & codec registry entries..." "[4/5] Verifiziere .crm Shell- & Codec-Registry-Eintraege...") -ForegroundColor Cyan
 $clsidPath = "$hive\SOFTWARE\Classes\CLSID\$ClsidCodec"
+$propClsidPath = "$hive\SOFTWARE\Classes\CLSID\$ClsidPropHandler"
 $extShellEx = "$hive\SOFTWARE\Classes\.crm\ShellEx\$ThumbShellExGuid"
 $assocShellEx = "$hive\SOFTWARE\Classes\SystemFileAssociations\.crm\ShellEx\$ThumbShellExGuid"
+$propExtPath = "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\PropertySystem\PropertyHandlers\.crm"
 
-foreach ($requiredKey in @(
+$requiredKeys = @(
     "Registry::HKEY_CLASSES_ROOT\CLSID\$ClsidCodec",
     $clsidPath,
     "$clsidPath\InprocServer32",
+    "$propClsidPath\InprocServer32",
     $extShellEx,
-    $assocShellEx
-)) {
+    $assocShellEx,
+    $propExtPath
+)
+if (-not $ThumbnailsOnly) {
+    $requiredKeys += @(
+        "$hive\SOFTWARE\Classes\CLSID\$ClsidMediaSource\InprocServer32",
+        "$hive\SOFTWARE\Classes\CLSID\$ClsidVideoDecoder\InprocServer32",
+        "$hive\SOFTWARE\Microsoft\Windows Media Foundation\ByteStreamHandlers\.crm"
+    )
+}
+foreach ($requiredKey in $requiredKeys) {
     if (-not (Test-Path $requiredKey)) {
         Write-Error "$(T 'Expected registry key missing after regsvr32:' 'Erwarteter Registry-Key fehlt nach regsvr32:') $requiredKey"
         exit 1
     }
 }
-Write-Host (T "   COM & .crm ShellEx keys verified." "   COM & .crm ShellEx Keys verifiziert.") -ForegroundColor Green
+Write-Host (T "   COM, Shell & codec registry keys verified." "   COM, Shell & Codec Registry-Keys verifiziert.") -ForegroundColor Green
 
 $thumbCacheDir = Join-Path $env:LOCALAPPDATA "Microsoft\Windows\Explorer"
 if ($RestartExplorer) {

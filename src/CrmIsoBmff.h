@@ -117,7 +117,10 @@ struct Cmt3GammaInfo
     uint16_t customGammaFlags = 0;
     uint32_t customGammaId = 0;
     uint16_t exifOrientation = 0;
+    uint16_t canonQuality = 0; // CMT3 tag 0x0001[3]: 130 = LightRaw, 131 = StandardRaw
     bool hasFlatEmbeddedPreview = false;
+    std::string cameraMake;
+    std::string cameraModel;
 
     void UpdateFlatFlag()
     {
@@ -142,7 +145,42 @@ struct Cmt3GammaInfo
         default: return (customGammaFlags == 0x8002) ? "Canon Log (Unknown ID)" : "Unknown";
         }
     }
+
+    const char* QualityLabel() const
+    {
+        switch (canonQuality)
+        {
+        case 130: return "LightRaw";
+        case 131: return "StandardRaw";
+        default: return "";
+        }
+    }
 };
+
+inline std::string ReadTiffAsciiTag(
+    const uint8_t* buf,
+    size_t len,
+    const uint8_t* entry,
+    uint32_t count,
+    uint32_t valOff)
+{
+    if (count == 0)
+        return {};
+    const uint8_t* src = nullptr;
+    if (count <= 4)
+        src = entry + 8;
+    else if (static_cast<uint64_t>(valOff) + count <= len)
+        src = buf + valOff;
+    if (!src)
+        return {};
+
+    size_t n = 0;
+    while (n < count && src[n] != '\0')
+        ++n;
+    while (n > 0 && (src[n - 1] == ' ' || src[n - 1] == '\t' || src[n - 1] == '\r' || src[n - 1] == '\n'))
+        --n;
+    return std::string(reinterpret_cast<const char*>(src), n);
+}
 
 inline void ParseCanonTiffTags(const uint8_t* buf, size_t len, bool isCmt1, Cmt3GammaInfo& info)
 {
@@ -171,10 +209,19 @@ inline void ParseCanonTiffTags(const uint8_t* buf, size_t len, bool isCmt1, Cmt3
         {
             if (entryTag == 0x0112 && entryType == 3 && count == 1)
                 info.exifOrientation = ReadOrderedU16(e + 8, tiffOrd);
+            else if (entryTag == 0x010F && entryType == 2)
+                info.cameraMake = ReadTiffAsciiTag(buf, len, e, count, valOff);
+            else if (entryTag == 0x0110 && entryType == 2)
+                info.cameraModel = ReadTiffAsciiTag(buf, len, e, count, valOff);
             continue;
         }
 
-        if (entryTag == 0x4041 && entryType == 3 && count == 1)
+        if (entryTag == 0x0001 && entryType == 3 && count >= 4 &&
+            static_cast<uint64_t>(valOff) + 8 <= len)
+        {
+            info.canonQuality = ReadOrderedU16(buf + valOff + 6, tiffOrd);
+        }
+        else if (entryTag == 0x4041 && entryType == 3 && count == 1)
         {
             info.customGammaFlags = ReadOrderedU16(e + 8, tiffOrd);
         }

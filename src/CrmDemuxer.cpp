@@ -734,6 +734,7 @@ void BuildVideoFrames(const RawStblData& stbl, const TrackEditInfo& edit, CrmVid
     video.editStartOffset100ns = edit.emptyDelay100ns;
 
     size_t frameIdx = 0;
+    uint64_t totalVideoBytes = 0;
     for (const auto& c : chunks)
     {
         uint64_t off = c.offset;
@@ -744,9 +745,11 @@ void BuildVideoFrames(const RawStblData& stbl, const TrackEditInfo& edit, CrmVid
                                     : stbl.variableSizes[frameIdx];
             video.frames[frameIdx].offset = off;
             video.frames[frameIdx].size = sz;
+            totalVideoBytes += sz;
             off += sz;
         }
     }
+    video.totalBytes = totalVideoBytes;
 
     size_t sttsIdx = 0;
     uint32_t sttsRem = stbl.stts.empty() ? 0 : stbl.stts[0].count;

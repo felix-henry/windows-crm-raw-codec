@@ -124,6 +124,11 @@ inline bool ReadVideoLutSetting(HKEY regRoot, bool defaultValue = false)
     return ReadCrmCodecDword(regRoot, L"LogLutMode", defaultValue ? 1u : 0u) == 1u;
 }
 
+inline bool ReadThumbnailsOnlySetting(HKEY regRoot, bool defaultValue = false)
+{
+    return ReadCrmCodecDword(regRoot, L"ThumbnailsOnly", defaultValue ? 1u : 0u) != 0u;
+}
+
 inline InstalledScopesInfo DetectInstalledScopes()
 {
     InstalledScopesInfo info;

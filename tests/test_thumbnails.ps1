@@ -65,6 +65,8 @@ try {
             Invoke-WithHkcuThumbMode -Mode 0 -ScriptBlock {
                 & $testThumbExe $localCrm.FullName $tmpShellThumbOut --cx 256 --low-stack --threads 4 --dll $isoDll
                 if ($LASTEXITCODE -ne 0) { throw "Zero-LibRaw fast path failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+                & $testThumbExe --props $localCrm.FullName --dll $isoDll
+                if ($LASTEXITCODE -ne 0) { throw "Zero-LibRaw PropertyStore failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
 
                 $flatCrm = $null
                 foreach ($cand in (Get-AllLocalCrmSamples -RepoRoot $ctx.RepoRoot)) {

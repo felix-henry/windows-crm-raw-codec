@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CRMCodec VERSION 0.5.0 LANGUAGES CXX RC)
+project(CRMCodec VERSION 0.6.0 LANGUAGES CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "CRMCodec only supports Windows.")
@@ -118,14 +118,20 @@ add_library(CRMThumbnailProvider SHARED
     src/DllMain.cpp
     src/ClassFactory.cpp
     src/ClassFactory.h
+    src/CrmPropertyHandler.cpp
+    src/CrmPropertyHandler.h
     src/CrmThumbnailProvider.cpp
     src/CrmThumbnailProvider.h
+    src/CrmDemuxer.cpp
+    src/CrmDemuxer.h
+    src/CrmIsoBmff.h
     src/CrmProbe.cpp
     src/CrmProbe.h
     src/StreamDatastream.cpp
     src/StreamDatastream.h
     src/Registry.cpp
     src/Registry.h
+    src/RegUtil.h
     src/ComUtil.h
     src/Guid.h
     src/Version.h
@@ -160,6 +166,7 @@ target_link_libraries(CRMThumbnailProvider PRIVATE
     LibRaw::LibRaw
     delayimp
     windowscodecs
+    propsys
     gdi32
     ole32
     advapi32
@@ -535,6 +542,57 @@ target_link_libraries(test_mf_decoder PRIVATE
     d3d11
     dxgi
     ole32
+    advapi32
+    shlwapi
+)
+
+# ----------------------------------------------------------------------------
+# test_mf_playback.exe - Headless IMFMediaSession E2E A/V playback verification
+# ----------------------------------------------------------------------------
+add_executable(test_mf_playback
+    tests/cpp/test_mf_playback.cpp
+    tools/Tools.rc
+    src/ComUtil.h
+    src/Guid.h
+    src/Version.h
+)
+
+set_target_properties(test_mf_playback PROPERTIES
+    OUTPUT_NAME "test_mf_playback"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+if(CRM_STATIC_CRT_TOOLS)
+    set_property(TARGET test_mf_playback PROPERTY
+        MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+target_compile_definitions(test_mf_playback PRIVATE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    CRM_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+    CRM_VER_MINOR=${PROJECT_VERSION_MINOR}
+    CRM_VER_PATCH=${PROJECT_VERSION_PATCH}
+    CRM_TOOL_DESC="Canon CRM Media Foundation Session Playback Verification CLI"
+    CRM_TOOL_INTERNAL="test_mf_playback"
+    CRM_TOOL_FILENAME="test_mf_playback.exe"
+)
+
+target_compile_options(test_mf_playback PRIVATE
+    /W4
+    /EHsc
+    /utf-8
+)
+
+target_link_libraries(test_mf_playback PRIVATE
+    mfplat
+    mfuuid
+    mf
+    propsys
+    ole32
+    oleaut32
     advapi32
     shlwapi
 )

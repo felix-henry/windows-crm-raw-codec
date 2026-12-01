@@ -60,10 +60,10 @@ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID* ppv)
         return E_INVALIDARG;
 
     *ppv = nullptr;
-    if (rclsid != CLSID_CRMThumbnailProvider)
+    if (rclsid != CLSID_CRMThumbnailProvider && rclsid != CLSID_CRMPropertyHandler)
         return CLASS_E_CLASSNOTAVAILABLE;
 
-    CrmClassFactory* factory = new (std::nothrow) CrmClassFactory();
+    CrmClassFactory* factory = new (std::nothrow) CrmClassFactory(rclsid);
     if (!factory)
         return E_OUTOFMEMORY;
 

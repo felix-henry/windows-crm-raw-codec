@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <initguid.h>
 #include <propsys.h>
+#include <propkey.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <thumbcache.h>
@@ -823,7 +824,173 @@ int RunRegisteredComActivationCheck()
     }
 
     provider->Release();
-    std::printf("Registered HKCR COM activation OK (CLSID_CRMThumbnailProvider)\n");
+
+    IInitializeWithStream* propInit = nullptr;
+    hr = CoCreateInstance(
+        CLSID_CRMPropertyHandler, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&propInit));
+    if (FAILED(hr) || !propInit)
+    {
+        std::fprintf(stderr, "CoCreateInstance(CLSID_CRMPropertyHandler) failed: hr=0x%08X\n", hr);
+        return 1;
+    }
+    IPropertyStore* propStore = nullptr;
+    hr = propInit->QueryInterface(IID_PPV_ARGS(&propStore));
+    propInit->Release();
+    if (FAILED(hr) || !propStore)
+    {
+        std::fprintf(stderr, "QueryInterface(IPropertyStore) failed: hr=0x%08X\n", hr);
+        return 1;
+    }
+    DWORD propCnt = 0;
+    if (SUCCEEDED(propStore->GetCount(&propCnt)))
+    {
+        propStore->Release();
+        std::fprintf(stderr, "Registered COM check failed: uninitialized GetCount succeeded\n");
+        return 1;
+    }
+    propStore->Release();
+    std::printf("Registered HKCR COM activation OK (CLSID_CRMThumbnailProvider + CLSID_CRMPropertyHandler)\n");
+    return 0;
+}
+
+int RunPropertyHandlerCheck(const wchar_t* crmPath, const wchar_t* dllPath)
+{
+    std::wstring absCrmPath;
+    try
+    {
+        absCrmPath = std::filesystem::weakly_canonical(std::filesystem::absolute(crmPath)).wstring();
+    }
+    catch (...)
+    {
+        absCrmPath = crmPath;
+    }
+
+    HMODULE mod = nullptr;
+    IInitializeWithStream* init = nullptr;
+    HRESULT hr = E_FAIL;
+    if (dllPath)
+    {
+        mod = LoadLibraryW(dllPath);
+        if (!mod)
+        {
+            std::fprintf(stderr, "LoadLibraryW(%ls) failed: %lu\n", dllPath, GetLastError());
+            return 1;
+        }
+        auto fnGet = reinterpret_cast<FnDllGetClassObject>(GetProcAddress(mod, "DllGetClassObject"));
+        IClassFactory* factory = nullptr;
+        if (!fnGet || FAILED(fnGet(CLSID_CRMPropertyHandler, IID_PPV_ARGS(&factory))) || !factory)
+        {
+            std::fprintf(stderr, "DllGetClassObject(CLSID_CRMPropertyHandler) failed.\n");
+            FreeLibrary(mod);
+            return 1;
+        }
+        hr = factory->CreateInstance(nullptr, IID_PPV_ARGS(&init));
+        factory->Release();
+    }
+    else
+    {
+        hr = CoCreateInstance(CLSID_CRMPropertyHandler, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&init));
+    }
+
+    if (FAILED(hr) || !init)
+    {
+        std::fprintf(stderr, "Create PropertyHandler failed: hr=0x%08X\n", hr);
+        if (mod) FreeLibrary(mod);
+        return 1;
+    }
+
+    IStream* stream = nullptr;
+    hr = SHCreateStreamOnFileEx(absCrmPath.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, FILE_ATTRIBUTE_NORMAL, FALSE, nullptr, &stream);
+    if (FAILED(hr) || !stream)
+    {
+        std::fprintf(stderr, "SHCreateStreamOnFileEx failed: hr=0x%08X\n", hr);
+        init->Release();
+        if (mod) FreeLibrary(mod);
+        return 1;
+    }
+
+    hr = init->Initialize(stream, STGM_READ);
+    stream->Release();
+    if (FAILED(hr))
+    {
+        std::fprintf(stderr, "IPropertyStore Initialize failed: hr=0x%08X\n", hr);
+        init->Release();
+        if (mod) FreeLibrary(mod);
+        return 1;
+    }
+
+    IPropertyStore* store = nullptr;
+    hr = init->QueryInterface(IID_PPV_ARGS(&store));
+    init->Release();
+    if (FAILED(hr) || !store)
+    {
+        if (mod) FreeLibrary(mod);
+        return 1;
+    }
+
+    auto readU32 = [&](REFPROPERTYKEY key, uint32_t& out) -> bool {
+        PROPVARIANT pv{};
+        PropVariantInit(&pv);
+        const bool ok = SUCCEEDED(store->GetValue(key, &pv)) && pv.vt == VT_UI4;
+        if (ok) out = pv.ulVal;
+        PropVariantClear(&pv);
+        return ok;
+    };
+    auto readU64 = [&](REFPROPERTYKEY key, uint64_t& out) -> bool {
+        PROPVARIANT pv{};
+        PropVariantInit(&pv);
+        const bool ok = SUCCEEDED(store->GetValue(key, &pv)) && pv.vt == VT_UI8;
+        if (ok) out = pv.uhVal.QuadPart;
+        PropVariantClear(&pv);
+        return ok;
+    };
+    auto readWStr = [&](REFPROPERTYKEY key, std::wstring& out) -> bool {
+        PROPVARIANT pv{};
+        PropVariantInit(&pv);
+        const bool ok = SUCCEEDED(store->GetValue(key, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal;
+        if (ok) out = pv.pwszVal;
+        PropVariantClear(&pv);
+        return ok;
+    };
+
+    DWORD propCount = 0;
+    store->GetCount(&propCount);
+    uint64_t dur = 0;
+    uint32_t w = 0, h = 0, fps = 0, ach = 0, arate = 0;
+    std::wstring comp, make, model, comment;
+    const bool okDur = readU64(PKEY_Media_Duration, dur) && dur > 0;
+    const bool okW = readU32(PKEY_Video_FrameWidth, w) && w > 0;
+    const bool okH = readU32(PKEY_Video_FrameHeight, h) && h > 0;
+    const bool okFps = readU32(PKEY_Video_FrameRate, fps) && fps > 0;
+    const bool okComp = readWStr(PKEY_Video_Compression, comp);
+    const bool okMake = readWStr(PKEY_Photo_CameraManufacturer, make);
+    readU32(PKEY_Audio_ChannelCount, ach);
+    readU32(PKEY_Audio_SampleRate, arate);
+    readWStr(PKEY_Photo_CameraModel, model);
+    readWStr(PKEY_Comment, comment);
+
+    store->Release();
+    if (mod) FreeLibrary(mod);
+
+    if (!okDur || !okW || !okH || !okFps || !okComp || !okMake || propCount < 7)
+    {
+        std::fprintf(stderr, "PropertyStore incomplete: count=%lu dur=%llu w=%u h=%u fps=%u\n",
+                     propCount, static_cast<unsigned long long>(dur), w, h, fps);
+        return 1;
+    }
+
+    std::printf(
+        "Properties OK        : count=%lu, %ux%u @ %.3f fps, dur=%.2fs, make=%ls, model=%ls, comp=%ls, audio=%uch %uHz\n",
+        propCount,
+        w,
+        h,
+        static_cast<double>(fps) / 1000.0,
+        static_cast<double>(dur) / 10000000.0,
+        make.c_str(),
+        model.empty() ? L"-" : model.c_str(),
+        comp.c_str(),
+        ach,
+        arate);
     return 0;
 }
 
@@ -839,6 +1006,7 @@ void PrintUsage()
 {
     std::printf("Usage:\n"
                 "  test_thumb.exe <input.CRM> <out.png> [--cx 256] [--dll <CRMThumbnailProvider.dll>] [--low-stack] [--threads N] [--strip-preview]\n"
+                "  test_thumb.exe --props <input.CRM> [--dll <CRMThumbnailProvider.dll>]\n"
                 "  test_thumb.exe --contract <CRMThumbnailProvider.dll>\n"
                 "  test_thumb.exe --contract-lut <CRMThumbnailProvider.dll>\n"
                 "  test_thumb.exe --com-check\n");
@@ -847,6 +1015,12 @@ void PrintUsage()
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc >= 3 && wcscmp(argv[1], L"--props") == 0)
+    {
+        ComInitGuard comGuard;
+        const wchar_t* dll = (argc >= 5 && wcscmp(argv[3], L"--dll") == 0) ? argv[4] : nullptr;
+        return RunPropertyHandlerCheck(argv[2], dll);
+    }
     if (argc == 2 && wcscmp(argv[1], L"--com-check") == 0)
     {
         ComInitGuard comGuard;

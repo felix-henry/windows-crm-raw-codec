@@ -219,6 +219,11 @@ inline void ApplyVideoLutPreference(HKEY root, bool applyVideoLut)
     ApplyDwordPreferenceOrClear(root, L"LogLutMode", applyVideoLut, 1u);
 }
 
+inline void ApplyThumbnailsOnlyPreference(HKEY root, bool thumbnailsOnly)
+{
+    ApplyDwordPreferenceOrClear(root, L"ThumbnailsOnly", thumbnailsOnly, 1u);
+}
+
 inline void SetRegStringValue(HKEY key, const wchar_t* name, const std::wstring& value)
 {
     const DWORD bytes = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
@@ -277,29 +282,71 @@ inline void CleanupShadowingUserRegistration(const std::wstring& sysDir)
     }
 }
 
-inline std::wstring BuildInstallSuccessSummary(const std::wstring& targetDir, bool applyThumbLut, bool applyVideoLut)
+inline std::wstring BuildInstallSuccessSummary(
+    const std::wstring& targetDir,
+    bool applyThumbLut,
+    bool applyVideoLut,
+    bool thumbnailsOnly)
 {
+    const wchar_t* pkgNote = thumbnailsOnly
+        ? L(
+              L"\n\nInstalled components: Explorer .crm thumbnails & properties only (Media Foundation video/audio codec skipped).",
+              L"\n\nInstallierte Komponenten: Nur Explorer-.crm-Thumbnails & Metadaten (Media-Foundation-Video-/Audio-Codec übersprungen).")
+        : L(
+              L"\n\nInstalled components: Explorer .crm thumbnails, property metadata & Media Foundation video/audio playback.",
+              L"\n\nInstallierte Komponenten: Explorer-.crm-Thumbnails, Metadaten & Media-Foundation-Video-/Audio-Wiedergabe.");
     const wchar_t* thumbNote = applyThumbLut
         ? L(
-              L"\n\nExplorer thumbnails: automatic Log/HDR Viewing-LUT enabled (CLog2, CLog3, PQ & HLG).",
-              L"\n\nExplorer-Vorschaubilder: automatischer Log/HDR-Viewing-LUT aktiv (CLog2, CLog3, PQ & HLG).")
+              L"\nExplorer thumbnails: automatic Log/HDR Viewing-LUT enabled (CLog2, CLog3, PQ & HLG).",
+              L"\nExplorer-Vorschaubilder: automatischer Log/HDR-Viewing-LUT aktiv (CLog2, CLog3, PQ & HLG).")
         : L(
-              L"\n\nExplorer thumbnails: authentic embedded camera previews without LUT filtering (CLog2/CLog3/PQ/HLG stay flat as shot).",
-              L"\n\nExplorer-Vorschaubilder: unveränderte Kamera-Vorschau ohne LUT-Filterung (CLog2/CLog3/PQ/HLG bleiben originalgetreu).");
-    const wchar_t* videoNote = applyVideoLut
-        ? L(
-              L"\nVideo playback: automatic Rec.709 Viewing-LUT enabled for Log/HDR clips.",
-              L"\nVideo-Wiedergabe: automatischer Rec.709-Viewing-LUT für Log/HDR-Clips aktiv.")
-        : L(
-              L"\nVideo playback: authentic camera Log/HDR output without Viewing-LUT.",
-              L"\nVideo-Wiedergabe: originalgetreue Log/HDR-Wiedergabe ohne Viewing-LUT.");
+              L"\nExplorer thumbnails: authentic embedded camera previews without LUT filtering (CLog2/CLog3/PQ/HLG stay flat as shot).",
+              L"\nExplorer-Vorschaubilder: unveränderte Kamera-Vorschau ohne LUT-Filterung (CLog2/CLog3/PQ/HLG bleiben originalgetreu).");
+    const wchar_t* videoNote = thumbnailsOnly
+        ? L""
+        : (applyVideoLut
+               ? L(
+                     L"\nVideo playback: automatic Rec.709 Viewing-LUT enabled for Log/HDR clips.",
+                     L"\nVideo-Wiedergabe: automatischer Rec.709-Viewing-LUT für Log/HDR-Clips aktiv.")
+               : L(
+                     L"\nVideo playback: authentic camera Log/HDR output without Viewing-LUT.",
+                     L"\nVideo-Wiedergabe: originalgetreue Log/HDR-Wiedergabe ohne Viewing-LUT."));
     return std::wstring(L(
                L"Install path:\n",
                L"Installationspfad:\n")) +
-           targetDir + thumbNote + videoNote +
+           targetDir + pkgNote + thumbNote + videoNote +
            L(
                L"\n\nTip: If old cached icons remain visible, clear them via Windows Disk Cleanup (cleanmgr.exe -> Thumbnails).",
                L"\n\nTipp: Falls alte gecachte Symbole sichtbar bleiben, können Sie diese über die Windows-Datenträgerbereinigung (cleanmgr.exe -> Miniaturansichten) leeren.");
+}
+
+inline bool RegisterComServerWithRegsvr32(
+    const std::wstring& sysDir,
+    const std::wstring& dllPath,
+    bool isAdmin,
+    bool quiet,
+    std::wstring* outError,
+    const wchar_t* componentLabelEn,
+    const wchar_t* componentLabelDe)
+{
+    const std::wstring regCmd = isAdmin
+        ? (L"\"" + sysDir + L"\\regsvr32.exe\" /s \"" + dllPath + L"\"")
+        : (L"\"" + sysDir + L"\\regsvr32.exe\" /s /n /i:user \"" + dllPath + L"\"");
+
+    DWORD regExit = 1;
+    if (!RunProcessSilent(regCmd, regExit) || regExit != 0)
+    {
+        const std::wstring msg =
+            std::wstring(L(componentLabelEn, componentLabelDe)) +
+            L(L" registration (regsvr32) failed (code ", L" Registrierung (regsvr32) fehlgeschlagen (Code ") +
+            std::to_wstring(regExit) + L").";
+        if (outError)
+            *outError = msg;
+        if (!quiet)
+            MessageBoxW(nullptr, msg.c_str(), kAppTitle, MB_OK | MB_ICONERROR);
+        return false;
+    }
+    return true;
 }
 
 inline bool FinalizeCodecInstall(
@@ -309,7 +356,8 @@ inline bool FinalizeCodecInstall(
     uint64_t totalBytes,
     std::wstring* outError = nullptr,
     bool applyThumbLut = false,
-    bool applyVideoLut = false)
+    bool applyVideoLut = false,
+    bool thumbnailsOnly = false)
 {
     const std::wstring sysDir = GetSystemDirectoryPath();
 
@@ -320,38 +368,29 @@ inline bool FinalizeCodecInstall(
         CleanupShadowingUserRegistration(sysDir);
     }
 
-    const std::wstring targetDll = targetDir + L"\\" + kMainDllName;
-    const std::wstring regCmd = isAdmin
-        ? (L"\"" + sysDir + L"\\regsvr32.exe\" /s \"" + targetDll + L"\"")
-        : (L"\"" + sysDir + L"\\regsvr32.exe\" /s /n /i:user \"" + targetDll + L"\"");
-
-    DWORD regExit = 1;
-    if (!RunProcessSilent(regCmd, regExit) || regExit != 0)
+    const std::wstring thumbDll = targetDir + L"\\" + kMainDllName;
+    if (!RegisterComServerWithRegsvr32(
+            sysDir, thumbDll, isAdmin, quiet, outError, L"COM/Shell", L"COM/Shell"))
     {
-        const std::wstring msg =
-            std::wstring(L(
-                L"COM/Shell registration (regsvr32) failed (code ",
-                L"COM/Shell-Registrierung (regsvr32) ist fehlgeschlagen (Code ")) +
-            std::to_wstring(regExit) + L").";
-        if (outError)
-            *outError = msg;
-        if (!quiet)
-            MessageBoxW(nullptr, msg.c_str(), kAppTitle, MB_OK | MB_ICONERROR);
         return false;
     }
 
     const HKEY regRoot = isAdmin ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
-    const std::wstring clsidInproc = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kClsidCRMThumbnailProviderStr + L"\\InprocServer32";
+    const std::wstring thumbInproc = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kClsidCRMThumbnailProviderStr + L"\\InprocServer32";
+    const std::wstring propInproc = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kClsidCRMPropertyHandlerStr + L"\\InprocServer32";
     const std::wstring extShellEx = std::wstring(L"SOFTWARE\\Classes\\.crm\\ShellEx\\") + kThumbnailProviderShellExGuidStr;
     const std::wstring assocShellEx = std::wstring(L"SOFTWARE\\Classes\\SystemFileAssociations\\.crm\\ShellEx\\") + kThumbnailProviderShellExGuidStr;
+    const wchar_t* propHandlerKey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\PropertySystem\\PropertyHandlers\\.crm";
 
-    if (!RegKeyExists(regRoot, clsidInproc) ||
+    if (!RegKeyExists(regRoot, thumbInproc) ||
+        !RegKeyExists(regRoot, propInproc) ||
         !RegKeyExists(regRoot, extShellEx) ||
-        !RegKeyExists(regRoot, assocShellEx))
+        !RegKeyExists(regRoot, assocShellEx) ||
+        !RegKeyExists(regRoot, propHandlerKey))
     {
         const std::wstring msg = L(
-            L"Could not verify the .crm Shell thumbnail registry entries.",
-            L"Die .crm-Shell-Thumbnail-Registry-Einträge konnten nicht verifiziert werden.");
+            L"Could not verify the .crm Shell thumbnail and property registry entries.",
+            L"Die .crm-Shell-Thumbnail- und Metadaten-Registry-Einträge konnten nicht verifiziert werden.");
         if (outError)
             *outError = msg;
         if (!quiet)
@@ -359,8 +398,42 @@ inline bool FinalizeCodecInstall(
         return false;
     }
 
+    if (thumbnailsOnly)
+    {
+        UnregisterCrmVideoStackScope(regRoot, sysDir, targetDir, !isAdmin);
+    }
+    else
+    {
+        const std::wstring srcDll = targetDir + L"\\" + kMediaSourceDllName;
+        const std::wstring decDll = targetDir + L"\\" + kVideoDecoderDllName;
+        if (!RegisterComServerWithRegsvr32(
+                sysDir, srcDll, isAdmin, quiet, outError, L"Media Foundation Source", L"Media-Foundation-Source") ||
+            !RegisterComServerWithRegsvr32(
+                sysDir, decDll, isAdmin, quiet, outError, L"Media Foundation Video Decoder", L"Media-Foundation-Video-Decoder"))
+        {
+            return false;
+        }
+
+        const std::wstring srcInproc = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kClsidCrmByteStreamHandlerStr + L"\\InprocServer32";
+        const std::wstring decInproc = std::wstring(L"SOFTWARE\\Classes\\CLSID\\") + kClsidCrmVideoDecoderMftStr + L"\\InprocServer32";
+        if (!RegKeyExists(regRoot, srcInproc) ||
+            !RegKeyExists(regRoot, decInproc) ||
+            !RegKeyExists(regRoot, L"SOFTWARE\\Microsoft\\Windows Media Foundation\\ByteStreamHandlers\\.crm"))
+        {
+            const std::wstring msg = L(
+                L"Could not verify the Media Foundation Source and Decoder registry entries.",
+                L"Die Media-Foundation-Source- und Decoder-Registry-Einträge konnten nicht verifiziert werden.");
+            if (outError)
+                *outError = msg;
+            if (!quiet)
+                MessageBoxW(nullptr, msg.c_str(), kAppTitle, MB_OK | MB_ICONERROR);
+            return false;
+        }
+    }
+
     ApplyThumbnailLutPreference(regRoot, applyThumbLut);
     ApplyVideoLutPreference(regRoot, applyVideoLut);
+    ApplyThumbnailsOnlyPreference(regRoot, thumbnailsOnly);
     RegisterUninstallEntry(regRoot, targetDir, totalBytes);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 
@@ -370,7 +443,7 @@ inline bool FinalizeCodecInstall(
             std::wstring(L(
                 L"Canon CRM Cinema RAW Light Codec has been installed successfully!\n\n",
                 L"Canon CRM Cinema RAW Light Codec wurde erfolgreich installiert!\n\n")) +
-            BuildInstallSuccessSummary(targetDir, applyThumbLut, applyVideoLut);
+            BuildInstallSuccessSummary(targetDir, applyThumbLut, applyVideoLut, thumbnailsOnly);
 
         MessageBoxW(nullptr, successMsg.c_str(), kAppTitle, MB_OK | MB_ICONINFORMATION);
     }
@@ -386,6 +459,8 @@ struct InstallCliOptions
     bool thumbLutSpecified = false;
     bool applyVideoLut = false;
     bool videoLutSpecified = false;
+    bool thumbnailsOnly = false;
+    bool thumbnailsOnlySpecified = false;
     bool quiet = false;
     bool autoStart = false;
     bool uninstallMode = false;
@@ -422,6 +497,16 @@ inline InstallCliOptions ParseInstallCliOptions()
             {
                 opts.applyVideoLut = false;
                 opts.videoLutSpecified = true;
+            }
+            else if (_wcsicmp(argv[i], L"--thumbnails-only") == 0 || _wcsicmp(argv[i], L"/THUMBNAILSONLY") == 0)
+            {
+                opts.thumbnailsOnly = true;
+                opts.thumbnailsOnlySpecified = true;
+            }
+            else if (_wcsicmp(argv[i], L"--full-package") == 0 || _wcsicmp(argv[i], L"/FULLPACKAGE") == 0)
+            {
+                opts.thumbnailsOnly = false;
+                opts.thumbnailsOnlySpecified = true;
             }
             else if (_wcsicmp(argv[i], L"/SILENT") == 0 || _wcsicmp(argv[i], L"/VERYSILENT") == 0 ||
                      _wcsicmp(argv[i], L"/quiet") == 0 || _wcsicmp(argv[i], L"--quiet") == 0)
@@ -460,7 +545,7 @@ inline int RunCodecSetupApp(
     const std::wstring& userDir = installed.userDir;
     const std::wstring selfPath = GetExecutablePath();
 
-    auto relaunchElevated = [&](bool quietFlag, bool allUsersFlag, bool thumbLut, bool videoLut, bool autoRun, bool uninstallFlag) -> int {
+    auto relaunchElevated = [&](bool quietFlag, bool allUsersFlag, bool thumbLut, bool videoLut, bool thumbsOnly, bool autoRun, bool uninstallFlag) -> int {
         if (selfPath.empty())
         {
             if (quietFlag && onQuietErrorFn)
@@ -488,6 +573,7 @@ inline int RunCodecSetupApp(
                 args += L" ";
             args += thumbLut ? L"--thumb-lut" : L"--no-thumb-lut";
             args += videoLut ? L" --video-lut" : L" --no-video-lut";
+            args += thumbsOnly ? L" --thumbnails-only" : L" --full-package";
         }
         if (autoRun)
         {
@@ -509,7 +595,7 @@ inline int RunCodecSetupApp(
         {
             const bool wantAllUsers = !opts.forceCurrentUser && (opts.forceAllUsers || installed.hasSystemInstall);
             if (wantAllUsers && !currentlyElevated)
-                return relaunchElevated(true, true, false, false, false, true);
+                return relaunchElevated(true, true, false, false, false, false, true);
             bool ok = false;
             std::wstring unusedTitle;
             std::wstring unusedBody;
@@ -528,7 +614,7 @@ inline int RunCodecSetupApp(
         const bool installAllUsers =
             opts.forceAllUsers ? true : (opts.forceCurrentUser ? false : currentlyElevated);
         if (installAllUsers && !currentlyElevated)
-            return relaunchElevated(true, true, opts.applyThumbLut, opts.applyVideoLut, false, false);
+            return relaunchElevated(true, true, opts.applyThumbLut, opts.applyVideoLut, opts.thumbnailsOnly, false, false);
 
         if (!EnsureVCRedistReady(!currentlyElevated, true))
         {
@@ -557,7 +643,14 @@ inline int RunCodecSetupApp(
 
         std::wstring finalizeErr;
         const bool done = FinalizeCodecInstall(
-            targetDir, installAllUsers, true, writtenBytes, &finalizeErr, opts.applyThumbLut, opts.applyVideoLut);
+            targetDir,
+            installAllUsers,
+            true,
+            writtenBytes,
+            &finalizeErr,
+            opts.applyThumbLut,
+            opts.applyVideoLut,
+            opts.thumbnailsOnly);
         if (!done && onQuietErrorFn)
             onQuietErrorFn(finalizeErr.empty() ? L"FinalizeCodecInstall returned false." : finalizeErr);
         return done ? 0 : 1;
@@ -585,8 +678,14 @@ inline int RunCodecSetupApp(
               HKEY_CURRENT_USER,
               ReadVideoLutSetting(HKEY_LOCAL_MACHINE, false));
 
+    const bool initialThumbnailsOnly = opts.thumbnailsOnlySpecified
+        ? opts.thumbnailsOnly
+        : ReadThumbnailsOnlySetting(
+              HKEY_CURRENT_USER,
+              ReadThumbnailsOnlySetting(HKEY_LOCAL_MACHINE, false));
+
     if (opts.forceAllUsers && !currentlyElevated)
-        return relaunchElevated(false, true, initialThumbLut, initialVideoLut, true, opts.uninstallMode);
+        return relaunchElevated(false, true, initialThumbLut, initialVideoLut, initialThumbnailsOnly, true, opts.uninstallMode);
 
     bool initialAllUsers = currentlyElevated;
     if (opts.forceAllUsers)
@@ -606,6 +705,7 @@ inline int RunCodecSetupApp(
     params.initialAllUsers = initialAllUsers;
     params.initialThumbLut = initialThumbLut;
     params.initialVideoLut = initialVideoLut;
+    params.initialThumbnailsOnly = initialThumbnailsOnly;
     params.autoStart = opts.autoStart;
     params.startInUninstallMode = opts.uninstallMode;
     params.hasUserInstall = installed.hasUserInstall;
@@ -622,6 +722,7 @@ inline int RunCodecSetupApp(
     params.installWorkerFn = [&](bool chosenAllUsers,
                                  bool chosenThumbLut,
                                  bool chosenVideoLut,
+                                 bool chosenThumbnailsOnly,
                                  const ProgressReporter& progress,
                                  bool& outSuccess,
                                  std::wstring& outTitle,
@@ -685,14 +786,26 @@ inline int RunCodecSetupApp(
 
         progress.Report(
             86,
-            L(
-                L"Registering Windows Shell thumbnail handler...",
-                L"Windows-Shell-Thumbnail-Handler wird registriert..."));
+            chosenThumbnailsOnly
+                ? L(
+                      L"Registering Windows Shell handlers...",
+                      L"Windows-Shell-Handler werden registriert...")
+                : L(
+                      L"Registering Shell & Media Foundation components...",
+                      L"Shell- & Media-Foundation-Komponenten werden registriert..."));
         std::wstring finalizeErr;
-        if (!FinalizeCodecInstall(targetDir, chosenAllUsers, true, writtenBytes, &finalizeErr, chosenThumbLut, chosenVideoLut))
+        if (!FinalizeCodecInstall(
+                targetDir,
+                chosenAllUsers,
+                true,
+                writtenBytes,
+                &finalizeErr,
+                chosenThumbLut,
+                chosenVideoLut,
+                chosenThumbnailsOnly))
         {
             outSuccess = false;
-            outTitle = L(L"Shell registration failed", L"Shell-Registrierung fehlgeschlagen");
+            outTitle = L(L"Registration failed", L"Registrierung fehlgeschlagen");
             outBody = finalizeErr;
             return;
         }
@@ -702,7 +815,7 @@ inline int RunCodecSetupApp(
         outTitle = L(
             L"Canon CRM Codec installed",
             L"Canon CRM Codec installiert");
-        outBody = BuildInstallSuccessSummary(targetDir, chosenThumbLut, chosenVideoLut);
+        outBody = BuildInstallSuccessSummary(targetDir, chosenThumbLut, chosenVideoLut, chosenThumbnailsOnly);
     };
     params.uninstallNeedsElevationFn = [&](bool removeAllUsers) {
         if (opts.forceCurrentUser || !removeAllUsers)
@@ -722,7 +835,16 @@ inline int RunCodecSetupApp(
     const int exitCode = RunSetupWizardWindow(params, uiChoice);
 
     if (uiChoice.accepted)
-        return relaunchElevated(false, uiChoice.allUsers, uiChoice.applyThumbLut, uiChoice.applyVideoLut, true, uiChoice.forUninstall);
+    {
+        return relaunchElevated(
+            false,
+            uiChoice.allUsers,
+            uiChoice.applyThumbLut,
+            uiChoice.applyVideoLut,
+            uiChoice.thumbnailsOnly,
+            true,
+            uiChoice.forUninstall);
+    }
 
     return exitCode;
 }

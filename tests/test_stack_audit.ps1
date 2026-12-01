@@ -66,6 +66,7 @@ $binaries = @(
     "test_mf_source.exe",
     "CRMVideoDecoder.dll",
     "test_mf_decoder.exe",
+    "test_mf_playback.exe",
     "Install.exe",
     "Uninstall.exe",
     "Setup.exe"

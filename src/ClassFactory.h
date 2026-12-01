@@ -9,7 +9,7 @@
 class CrmClassFactory final : public IClassFactory
 {
 public:
-    CrmClassFactory();
+    explicit CrmClassFactory(REFCLSID clsid);
     ~CrmClassFactory();
 
     CrmClassFactory(const CrmClassFactory&) = delete;
@@ -25,5 +25,6 @@ public:
     HRESULT STDMETHODCALLTYPE LockServer(BOOL fLock) override;
 
 private:
+    CLSID clsid_{};
     std::atomic<ULONG> refCount_{1};
 };

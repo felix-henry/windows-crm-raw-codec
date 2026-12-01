@@ -32,6 +32,7 @@ struct CrmVideoTrackInfo
     uint32_t rawHeight = 0;
     uint32_t fpsNum = 0;
     uint32_t fpsDen = 1;
+    uint64_t totalBytes = 0;
     std::string fourcc;
     std::vector<uint8_t> cmp1Box;
     std::vector<uint8_t> iad1Box;

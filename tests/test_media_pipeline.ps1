@@ -15,10 +15,12 @@ $ctx = Resolve-CrmTestContext -Arch $Arch
 if (-not (Test-Path $ctx.CmakePath)) { return }
 
 $probeExe = Join-Path $ctx.BuildBin "crm_probe.exe"
+$thumbDll = Join-Path $ctx.BuildBin "CRMThumbnailProvider.dll"
 $mediaSourceDll = Join-Path $ctx.BuildBin "CRMMediaSource.dll"
 $testMfExe = Join-Path $ctx.BuildBin "test_mf_source.exe"
 $videoDecoderDll = Join-Path $ctx.BuildBin "CRMVideoDecoder.dll"
 $testDecoderExe = Join-Path $ctx.BuildBin "test_mf_decoder.exe"
+$testPlaybackExe = Join-Path $ctx.BuildBin "test_mf_playback.exe"
 
 if ((Test-Path $mediaSourceDll) -and (Test-Path $testMfExe)) {
     & $testMfExe --contract $mediaSourceDll
@@ -27,6 +29,12 @@ if ((Test-Path $mediaSourceDll) -and (Test-Path $testMfExe)) {
 if ((Test-Path $videoDecoderDll) -and (Test-Path $testDecoderExe)) {
     & $testDecoderExe --contract $videoDecoderDll
     if ($LASTEXITCODE -ne 0) { throw "test_mf_decoder.exe --contract failed with exit code $LASTEXITCODE" }
+}
+if (Test-Path $testPlaybackExe) {
+    $contractArgs = @("--contract")
+    if (Test-Path $thumbDll) { $contractArgs += $thumbDll }
+    & $testPlaybackExe @contractArgs
+    if ($LASTEXITCODE -ne 0) { throw "test_mf_playback.exe --contract failed with exit code $LASTEXITCODE" }
 }
 
 $localCrm = Get-FirstLocalCrmSample -RepoRoot $ctx.RepoRoot
@@ -65,7 +73,11 @@ if ((Test-Path $mediaSourceDll) -and (Test-Path $testMfExe)) {
             if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe --bench (CPU) failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
             & $probeExe $localCrm.FullName --bench --bench-frames 6 --proxy full --fmt nv12 --gpu --low-stack
             if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe --bench --gpu failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
-            Write-Host "   CRMVideoDecoder.dll CPU + GPU(D3D11) MFT pipeline (NV12/P010/RGB32 + seek) & --bench OK ($($localCrm.Name))." -ForegroundColor Green
+            if (Test-Path $testPlaybackExe) {
+                & $testPlaybackExe $localCrm.FullName --source-dll $mediaSourceDll --decoder-dll $videoDecoderDll --frames 50 --seek-ms 250 --low-stack
+                if ($LASTEXITCODE -ne 0) { throw "test_mf_playback.exe IMFMediaSession E2E failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+            }
+            Write-Host "   CRMVideoDecoder.dll CPU + GPU(D3D11) MFT pipeline, IMFMediaSession A/V E2E & --bench OK ($($localCrm.Name))." -ForegroundColor Green
 
             $tmpCube = Join-Path $env:TEMP "CRMWarmTest_$([Guid]::NewGuid().ToString('N')).cube"
             $tmpOffPng = Join-Path $env:TEMP "CRMColorOff_$([Guid]::NewGuid().ToString('N')).png"
