@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CRMCodec VERSION 0.3.0 LANGUAGES CXX RC)
+project(CRMCodec VERSION 0.3.1 LANGUAGES CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "CRMCodec only supports Windows.")

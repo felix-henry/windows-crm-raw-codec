@@ -123,10 +123,14 @@ if ((Test-Path $codecDll) -and (Test-Path $testThumbExe)) {
     $hadContractKey = Test-Path $hkcuContract
     $prevContractMode = if ($hadContractKey) { (Get-ItemProperty -Path $hkcuContract -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode } else { $null }
     try {
+        if ($hadContractKey) { Remove-ItemProperty -Path $hkcuContract -Name "ThumbnailMode" -ErrorAction SilentlyContinue }
+        & $testThumbExe --contract $codecDll
+        if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe --contract (default original preview) failed with exit code $LASTEXITCODE" }
+
         New-Item -Path $hkcuContract -Force | Out-Null
         New-ItemProperty -Path $hkcuContract -Name "ThumbnailMode" -PropertyType DWord -Value 0 -Force | Out-Null
-        & $testThumbExe --contract $codecDll
-        if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe --contract failed with exit code $LASTEXITCODE" }
+        & $testThumbExe --contract-lut $codecDll
+        if ($LASTEXITCODE -ne 0) { throw "test_thumb.exe --contract-lut (ThumbnailMode=0) failed with exit code $LASTEXITCODE" }
     } finally {
         if ($hadContractKey) {
             if ($null -ne $prevContractMode) { Set-ItemProperty -Path $hkcuContract -Name "ThumbnailMode" -Value $prevContractMode -Force }
@@ -411,24 +415,39 @@ if ($IncludeInstallTests) {
         }
     }
 
+    $userDir = Join-Path $env:LOCALAPPDATA "Programs\CRMCodec"
+    $userUninstall = Join-Path $userDir "Uninstall.exe"
+    $hkcuClsid = "HKCU:\SOFTWARE\Classes\CLSID\$clsidGuid"
+    $hkcuTuning = "HKCU:\SOFTWARE\CRMCodec"
+    $hadOuterTuning = Test-Path $hkcuTuning
+    $outerThumbMode = if ($hadOuterTuning) { (Get-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode } else { $null }
+
     try {
-        $userDir = Join-Path $env:LOCALAPPDATA "Programs\CRMCodec"
-        $userUninstall = Join-Path $userDir "Uninstall.exe"
-        $hkcuClsid = "HKCU:\SOFTWARE\Classes\CLSID\$clsidGuid"
-        $hkcuTuning = "HKCU:\SOFTWARE\CRMCodec"
 
         # 4A. Per-User Setup install + Live Shell / COM verification
         $p = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet" -Wait -PassThru
         if ($p.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet failed with $($p.ExitCode)" }
         Assert-RegisteredShellWorks "PerUser" "HKCU:" $userDir
 
-        # 4B. Per-User HKCU Registry Tuning (ThumbnailMode=2) verification
+        # 4B. Installer --thumb-lut preference & HKCU Registry Tuning (ThumbnailMode=0/2) verification
         $hadTuning = Test-Path $hkcuTuning
         $oldThumbMode = $null
         if ($hadTuning) {
             $oldThumbMode = (Get-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode
         }
         try {
+            $pLut = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet --thumb-lut" -Wait -PassThru
+            if ($pLut.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet --thumb-lut failed with $($pLut.ExitCode)" }
+            $lutModeVal = (Get-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode
+            if ($lutModeVal -ne 0) { throw "Setup.exe --thumb-lut did not set ThumbnailMode=0 (got '$lutModeVal')" }
+            Assert-RegisteredShellWorks "PerUser-SetupThumbLut" "HKCU:" $userDir
+
+            $pNoLut = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet" -Wait -PassThru
+            if ($pNoLut.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet (default no-lut) failed with $($pNoLut.ExitCode)" }
+            $defaultModeVal = (Get-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode
+            if ($null -ne $defaultModeVal) { throw "Setup.exe without --thumb-lut should clear ThumbnailMode to default original preview (got '$defaultModeVal')" }
+            Assert-RegisteredShellWorks "PerUser-SetupDefault" "HKCU:" $userDir
+
             New-Item -Path $hkcuTuning -Force | Out-Null
             New-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -PropertyType DWord -Value 2 -Force | Out-Null
             Assert-RegisteredShellWorks "PerUser-Tuning" "HKCU:" $userDir
@@ -469,9 +488,9 @@ if ($IncludeInstallTests) {
             }
         }
 
-        # 4D. Uninstall.exe /quiet verification
+        # 4D. Uninstall.exe /quiet --currentuser verification
         if (-not (Test-Path $userUninstall)) { throw "Missing $userUninstall" }
-        $pUn = Start-Process -FilePath $userUninstall -ArgumentList "/quiet" -Wait -PassThru
+        $pUn = Start-Process -FilePath $userUninstall -ArgumentList "/quiet --currentuser" -Wait -PassThru
         if ($pUn.ExitCode -ne 0) { throw "Per-user Uninstall.exe /quiet failed with $($pUn.ExitCode)" }
         if ((Test-Path $hkcuClsid) -or (Test-Path (Join-Path $userDir "CRMThumbnailProvider.dll")) -or (Test-Path (Join-Path $userDir "libraw.dll"))) {
             throw "Per-user uninstall left codec artifacts behind (hkcu=$(Test-Path $hkcuClsid), dll=$(Test-Path (Join-Path $userDir 'CRMThumbnailProvider.dll')))"
@@ -505,6 +524,13 @@ if ($IncludeInstallTests) {
             Write-Host "   Machine-Wide E2E test skipped (not running elevated)." -ForegroundColor Gray
         }
     } finally {
+        if ($hadOuterTuning) {
+            New-Item -Path $hkcuTuning -Force | Out-Null
+            if ($null -ne $outerThumbMode) { Set-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -Value $outerThumbMode -Force }
+            else { Remove-ItemProperty -Path $hkcuTuning -Name "ThumbnailMode" -ErrorAction SilentlyContinue }
+        } else {
+            Remove-Item -Path $hkcuTuning -Recurse -Force -ErrorAction SilentlyContinue
+        }
         Remove-Item -Path $tmpE2eDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 } else {

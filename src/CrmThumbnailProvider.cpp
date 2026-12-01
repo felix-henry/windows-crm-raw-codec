@@ -11,7 +11,7 @@ namespace
 {
 struct ThumbnailTuning
 {
-    DWORD thumbnailMode = 0;   // 0 = embedded JPEG fast path + RAW fallback, 1 = force LibRaw half-size RAW
+    DWORD thumbnailMode = 2;   // 2 = unmodified embedded PRVW/THMB JPEG (default), 0 = PRVW + Log/HDR LUT, 1 = force LibRaw RAW
     int demosaicQuality = 2;
     int highlightMode = 2;
     int noAutoBright = 0;
@@ -34,7 +34,7 @@ DWORD ReadRegistryDwordPreferHkcu(const wchar_t* valueName, DWORD defaultValue)
 ThumbnailTuning LoadThumbnailTuning()
 {
     ThumbnailTuning cfg;
-    cfg.thumbnailMode = ReadRegistryDwordPreferHkcu(L"ThumbnailMode", 0);
+    cfg.thumbnailMode = ReadRegistryDwordPreferHkcu(L"ThumbnailMode", 2);
     cfg.demosaicQuality = static_cast<int>(ReadRegistryDwordPreferHkcu(L"DemosaicQuality", 2));
     cfg.highlightMode = static_cast<int>(ReadRegistryDwordPreferHkcu(L"HighlightMode", 2));
     cfg.noAutoBright = ReadRegistryDwordPreferHkcu(L"NoAutoBright", 0) ? 1 : 0;

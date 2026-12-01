@@ -19,8 +19,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
     bool installAllUsers = false;
     bool quiet = false;
     bool currentlyElevated = false;
+    bool applyThumbLut = false;
     int scopeExitCode = 0;
-    if (crmsetup::ResolveInstallScope(hInstance, installAllUsers, quiet, currentlyElevated, scopeExitCode) ==
+    if (crmsetup::ResolveInstallScope(
+            hInstance, installAllUsers, quiet, currentlyElevated, scopeExitCode, &applyThumbLut) ==
         crmsetup::ScopeResolveOutcome::Done)
     {
         CoUninitialize();
@@ -150,7 +152,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
         }
     }
 
-    const bool done = crmsetup::FinalizeCodecInstall(targetDir, installAllUsers, quiet, totalBytes);
+    const bool done = crmsetup::FinalizeCodecInstall(
+        targetDir, installAllUsers, quiet, totalBytes, nullptr, applyThumbLut);
     CoUninitialize();
     return done ? 0 : 1;
 }

@@ -3,6 +3,15 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v0.3.1
+
+Maintenance pre-release switching Windows Explorer `.CRM` thumbnails back to unfiltered original camera previews by default (`CLog2`/`CLog3`/`PQ`/`HLG` appear authentically as shot), with an optional Viewing-LUT checkbox in the installer.
+
+### 🎨 Authentic Original Previews & Installer Option
+- **Unmodified Camera Previews by Default (`ThumbnailMode = 2`):** Windows Explorer now displays the camera's embedded `PRVW`/`THMB` preview directly without LUT filtering or contrast lifting, making Log and HDR clips immediately distinguishable from Rec.709 footage.
+- **Optional Viewing-LUT Checkbox (`Setup.exe` / `Install.exe`):** Both installers include an off-by-default checkbox (*"Apply automatic Viewing-LUT to Log/HDR Explorer thumbnails"*, plus `--thumb-lut` / `--no-thumb-lut` CLI flags) for users who prefer automatic sRGB contrast adjustment (`ThumbnailMode = 0`) in Explorer.
+- **Safer Per-User Uninstall & Split Contract Tests:** Added `--currentuser` support to `Uninstall.exe` so per-user uninstalls leave machine-wide installations untouched without prompting for UAC, and split `test_thumb.exe` into `--contract` (original preview) and `--contract-lut` (`ThumbnailMode = 0`).
+
 ## v0.3.0
 
 Milestone pre-release adding the Media Foundation video-decoder MFT (`CRMVideoDecoder.dll`) with zero-reopen CRX template streaming, multi-threaded frame-ahead buffering, proxy scaling, and benchmark diagnostics.

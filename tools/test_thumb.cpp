@@ -505,7 +505,7 @@ std::vector<BYTE> BuildSyntheticRotatedCLog2Crm(const std::vector<BYTE>& jpegByt
     return crm;
 }
 
-int RunContractAndCorruptStreamChecks(const wchar_t* dllPath)
+int RunContractAndCorruptStreamChecks(const wchar_t* dllPath, bool expectViewingLut = false)
 {
     if (!dllPath || !*dllPath)
         return 1;
@@ -761,11 +761,16 @@ int RunContractAndCorruptStreamChecks(const wchar_t* dllPath)
                         else if (bm.bmBits)
                         {
                             const BYTE* px = static_cast<const BYTE*>(bm.bmBits);
-                            if (px[2] <= 115 || px[1] <= 115 || px[0] <= 115)
+                            const bool lutOk = expectViewingLut
+                                ? (px[2] > 115 && px[1] > 115 && px[0] > 115)
+                                : (px[2] <= 120 && px[1] <= 120 && px[0] <= 120);
+                            if (!lutOk)
                             {
                                 std::fprintf(stderr,
-                                             "Synthetic %s LUT check failed: unexpected output BGR=(%u,%u,%u)\n",
-                                             sc.name, px[0], px[1], px[2]);
+                                             "Synthetic %s %s check failed: unexpected output BGR=(%u,%u,%u)\n",
+                                             sc.name,
+                                             expectViewingLut ? "LUT" : "original-preview",
+                                             px[0], px[1], px[2]);
                                 ++failures;
                             }
                         }
@@ -782,7 +787,8 @@ int RunContractAndCorruptStreamChecks(const wchar_t* dllPath)
     factory->Release();
     FreeLibrary(mod);
     if (failures == 0)
-        std::printf("Contract, rotated CMT1/CLog2/HLG & 4x256KB corrupt-stream checks: OK\n");
+        std::printf("Contract, rotated CMT1/CLog2/HLG (%s) & 4x256KB corrupt-stream checks: OK\n",
+                    expectViewingLut ? "Viewing-LUT" : "original camera preview");
     return (failures == 0) ? 0 : 1;
 }
 
@@ -834,6 +840,7 @@ void PrintUsage()
     std::printf("Usage:\n"
                 "  test_thumb.exe <input.CRM> <out.png> [--cx 256] [--dll <CRMThumbnailProvider.dll>] [--low-stack] [--threads N] [--strip-preview]\n"
                 "  test_thumb.exe --contract <CRMThumbnailProvider.dll>\n"
+                "  test_thumb.exe --contract-lut <CRMThumbnailProvider.dll>\n"
                 "  test_thumb.exe --com-check\n");
 }
 } // namespace
@@ -848,7 +855,12 @@ int wmain(int argc, wchar_t** argv)
     if (argc == 3 && wcscmp(argv[1], L"--contract") == 0)
     {
         ComInitGuard comGuard;
-        return RunContractAndCorruptStreamChecks(argv[2]);
+        return RunContractAndCorruptStreamChecks(argv[2], false);
+    }
+    if (argc == 3 && wcscmp(argv[1], L"--contract-lut") == 0)
+    {
+        ComInitGuard comGuard;
+        return RunContractAndCorruptStreamChecks(argv[2], true);
     }
     if (argc < 3)
     {

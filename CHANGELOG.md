@@ -3,6 +3,13 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
+## v0.3.1
+
+- **Authentic Original-Preview Explorer Default (`ThumbnailMode = 2`) & Installer Viewing-LUT Checkbox (`Setup.exe` / `Install.exe`)**:
+  - Changed the default fallback of `CRMThumbnailProvider.dll` (`src/CrmThumbnailProvider.cpp`) from `ThumbnailMode = 0` to `2` so Windows Explorer displays embedded camera `PRVW`/`THMB` previews unmodified without automatic LUT filtering (keeping `CLog2`, `CLog3`, `PQ`, and `HLG` visually distinct as shot; `ThumbnailMode = 0` and `1` remain supported via installer option or registry).
+  - Added an off-by-default verification checkbox (`TaskDialogIndirect` `pszVerificationText`, plus `--thumb-lut` / `--no-thumb-lut` CLI flags preserved across UAC relaunch) to `tools/InstallCore.h`, `tools/setup_app.cpp`, and `tools/install_app.cpp`, writing `ThumbnailMode = 0` under `SOFTWARE\CRMCodec` only when explicitly enabled.
+  - Updated `tools/test_thumb.cpp` (`--contract` vs. `--contract-lut`) and `tests/run_tests.ps1` (`[3/4]` and `[4/4]` `--thumb-lut` / default E2E checks) to validate both the unmodified original-preview default and the explicit Viewing-LUT path.
+
 ## v0.3.0
 
 - **Video-Decoder MFT (`CRMVideoDecoder.dll`), Zero-Reopen Frame Template & Multi-Thread Ring Buffer**:

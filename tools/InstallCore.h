@@ -165,6 +165,50 @@ inline bool EnsureVCRedistReady(bool needElevation, bool quiet)
     return true;
 }
 
+inline void SetRegDwordValue(HKEY root, const std::wstring& subKey, const wchar_t* name, DWORD value)
+{
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(
+            root,
+            subKey.c_str(),
+            0,
+            nullptr,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE | KEY_WOW64_64KEY,
+            nullptr,
+            &key,
+            nullptr) == ERROR_SUCCESS)
+    {
+        RegSetValueExW(key, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value));
+        RegCloseKey(key);
+    }
+}
+
+inline void ApplyThumbnailLutPreference(HKEY root, bool applyThumbLut)
+{
+    const wchar_t* subKey = L"SOFTWARE\\CRMCodec";
+    if (applyThumbLut)
+    {
+        SetRegDwordValue(root, subKey, L"ThumbnailMode", 0u);
+        return;
+    }
+
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subKey, 0, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY, &key) == ERROR_SUCCESS)
+    {
+        RegDeleteValueW(key, L"ThumbnailMode");
+        DWORD subKeys = 0;
+        DWORD values = 0;
+        const bool empty = (RegQueryInfoKeyW(
+                                key, nullptr, nullptr, nullptr, &subKeys, nullptr, nullptr, &values,
+                                nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) &&
+                           (subKeys == 0 && values == 0);
+        RegCloseKey(key);
+        if (empty)
+            RegDeleteTreeW(root, subKey);
+    }
+}
+
 inline void SetRegStringValue(HKEY key, const wchar_t* name, const std::wstring& value)
 {
     const DWORD bytes = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
@@ -228,7 +272,8 @@ inline bool FinalizeCodecInstall(
     bool isAdmin,
     bool quiet,
     uint64_t totalBytes,
-    std::wstring* outError = nullptr)
+    std::wstring* outError = nullptr,
+    bool applyThumbLut = false)
 {
     const std::wstring sysDir = GetSystemDirectoryPath();
 
@@ -278,24 +323,28 @@ inline bool FinalizeCodecInstall(
         return false;
     }
 
+    ApplyThumbnailLutPreference(regRoot, applyThumbLut);
     RegisterUninstallEntry(regRoot, targetDir, totalBytes);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 
     if (!quiet)
     {
+        const wchar_t* thumbNote = applyThumbLut
+            ? L(
+                  L"\n\n.CRM Cinema RAW Light clips in Windows Explorer will render thumbnails with automatic Log/HDR Viewing-LUTs enabled (CLog2, CLog3, PQ & HLG).",
+                  L"\n\n.CRM-Cinema-RAW-Light-Clips erhalten im Windows Explorer nun Thumbnails mit automatischem Log/HDR-Viewing-LUT (CLog2, CLog3, PQ & HLG).")
+            : L(
+                  L"\n\n.CRM Cinema RAW Light clips in Windows Explorer will now display their original embedded camera previews cleanly without LUT filtering (CLog2/CLog3/PQ/HLG stay flat/authentic as shot).",
+                  L"\n\n.CRM-Cinema-RAW-Light-Clips zeigen im Windows Explorer nun direkt die unveränderte Kamera-Vorschau ohne LUT-Filterung an (CLog2/CLog3/PQ/HLG bleiben originalgetreu wie aufgenommen).");
         const std::wstring successMsg =
             std::wstring(L(
                 L"Canon CRM Cinema RAW Light Codec has been installed successfully!\n\nInstall path:\n",
                 L"Canon CRM Cinema RAW Light Codec wurde erfolgreich installiert!\n\nInstallationspfad:\n")) +
-            targetDir +
+            targetDir + thumbNote +
             L(
-                L"\n\n.CRM Cinema RAW Light clips in Windows Explorer will now render thumbnails automatically "
-                L"(including CLog2, CLog3, PQ & HLG Log/HDR previews).\n\n"
-                L"Tip: If old cached icons remain visible, clear them via "
+                L"\n\nTip: If old cached icons remain visible, clear them via "
                 L"Windows Disk Cleanup (cleanmgr.exe -> Thumbnails).",
-                L"\n\n.CRM-Cinema-RAW-Light-Clips erhalten im Windows Explorer nun automatisch Thumbnails "
-                L"(inklusive CLog2-, CLog3-, PQ- und HLG-Log/HDR-Vorschauen).\n\n"
-                L"Tipp: Falls alte gecachte Symbole sichtbar bleiben, können Sie diese über "
+                L"\n\nTipp: Falls alte gecachte Symbole sichtbar bleiben, können Sie diese über "
                 L"die Windows-Datenträgerbereinigung (cleanmgr.exe -> Miniaturansichten) leeren.");
 
         MessageBoxW(nullptr, successMsg.c_str(), kAppTitle, MB_OK | MB_ICONINFORMATION);
@@ -325,7 +374,8 @@ inline InstallScopeChoice PromptInstallScope(
     HINSTANCE hInstance,
     bool currentlyElevated,
     const std::wstring& userDir,
-    const std::wstring& adminDir)
+    const std::wstring& adminDir,
+    bool& outApplyThumbLut)
 {
     const std::wstring title = std::wstring(kAppTitle) + L" v" + CRM_VER_STR_W + L" – Setup";
     const std::wstring perUserText = std::wstring(L(
@@ -358,10 +408,13 @@ inline InstallScopeChoice PromptInstallScope(
         L"Install Canon CRM Cinema RAW Light Codec",
         L"Canon CRM Cinema RAW Light Codec installieren");
     cfg.pszContent = L(
-        L"Renders .CRM Cinema RAW Light thumbnails in Windows Explorer (including automatic CLog2/CLog3/PQ/HLG Log & HDR previews) "
-        L"without colliding with .CR3 still photo codecs. Existing installations in the chosen folder are updated automatically.",
-        L"Erzeugt .CRM-Cinema-RAW-Light-Thumbnails im Windows Explorer (inkl. automatischer CLog2-/CLog3-/PQ-/HLG-Log/HDR-Vorschauen) "
-        L"ohne Konflikt mit .CR3-Foto-Codecs. Bestehende Installationen im gewählten Ordner werden automatisch aktualisiert.");
+        L"Renders .CRM Cinema RAW Light thumbnails in Windows Explorer without colliding with .CR3 photo codecs. "
+        L"By default, Log/HDR clips stay faithful to the original camera preview (unfiltered); use the checkbox below if you prefer automatic Viewing-LUT contrast correction in Explorer.",
+        L"Erzeugt .CRM-Cinema-RAW-Light-Thumbnails im Windows Explorer ohne Konflikt mit .CR3-Foto-Codecs. "
+        L"Standardmäßig bleibt die Original-Kamera-Vorschau bei Log/HDR unverändert; über die Option unten kann optional eine automatische Viewing-LUT-Korrektur für den Explorer aktiviert werden.");
+    cfg.pszVerificationText = L(
+        L"Apply automatic Viewing-LUT to Log/HDR Explorer thumbnails (CLog2/CLog3/PQ/HLG)",
+        L"Log/HDR auch in Explorer-Vorschaubildern automatisch per Viewing-LUT korrigieren");
     cfg.cButtons = 2;
     cfg.pButtons = buttons;
     cfg.nDefaultButton = currentlyElevated ? kBtnScopeAllUsers : kBtnScopePerUser;
@@ -369,7 +422,9 @@ inline InstallScopeChoice PromptInstallScope(
     cfg.lpCallbackData = currentlyElevated ? 0 : 1;
 
     int selectedButton = 0;
-    const HRESULT hr = TaskDialogIndirect(&cfg, &selectedButton, nullptr, nullptr);
+    BOOL verificationChecked = outApplyThumbLut ? TRUE : FALSE;
+    const HRESULT hr = TaskDialogIndirect(&cfg, &selectedButton, nullptr, &verificationChecked);
+    outApplyThumbLut = (verificationChecked == TRUE);
     if (FAILED(hr) || selectedButton == IDCANCEL)
         return InstallScopeChoice::Cancel;
     if (selectedButton == kBtnScopeAllUsers)
@@ -390,13 +445,15 @@ inline ScopeResolveOutcome ResolveInstallScope(
     bool& outInstallAllUsers,
     bool& outQuiet,
     bool& outCurrentlyElevated,
-    int& outDoneExitCode)
+    int& outDoneExitCode,
+    bool* outApplyThumbLut = nullptr)
 {
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
 
     bool forceAllUsers = false;
     bool forceCurrentUser = false;
+    bool applyThumbLut = false;
     outQuiet = false;
 
     int argc = 0;
@@ -408,6 +465,10 @@ inline ScopeResolveOutcome ResolveInstallScope(
                 forceAllUsers = true;
             else if (_wcsicmp(argv[i], L"--currentuser") == 0 || _wcsicmp(argv[i], L"/CURRENTUSER") == 0)
                 forceCurrentUser = true;
+            else if (_wcsicmp(argv[i], L"--thumb-lut") == 0 || _wcsicmp(argv[i], L"/THUMBLUT") == 0)
+                applyThumbLut = true;
+            else if (_wcsicmp(argv[i], L"--no-thumb-lut") == 0 || _wcsicmp(argv[i], L"/NOTHUMBLUT") == 0)
+                applyThumbLut = false;
             else if (_wcsicmp(argv[i], L"/SILENT") == 0 || _wcsicmp(argv[i], L"/VERYSILENT") == 0 ||
                      _wcsicmp(argv[i], L"/quiet") == 0 || _wcsicmp(argv[i], L"--quiet") == 0)
                 outQuiet = true;
@@ -442,7 +503,14 @@ inline ScopeResolveOutcome ResolveInstallScope(
     if (forceAllUsers)
     {
         if (!outCurrentlyElevated)
-            return relaunchElevated(outQuiet ? L"--allusers /quiet" : L"--allusers");
+        {
+            std::wstring args = L"--allusers";
+            if (outQuiet)
+                args += L" /quiet";
+            if (applyThumbLut)
+                args += L" --thumb-lut";
+            return relaunchElevated(args);
+        }
         outInstallAllUsers = true;
     }
     else if (forceCurrentUser)
@@ -455,7 +523,7 @@ inline ScopeResolveOutcome ResolveInstallScope(
     }
     else
     {
-        const InstallScopeChoice mode = PromptInstallScope(hInstance, outCurrentlyElevated, userDir, adminDir);
+        const InstallScopeChoice mode = PromptInstallScope(hInstance, outCurrentlyElevated, userDir, adminDir, applyThumbLut);
         if (mode == InstallScopeChoice::Cancel)
         {
             outDoneExitCode = 0;
@@ -464,11 +532,18 @@ inline ScopeResolveOutcome ResolveInstallScope(
         if (mode == InstallScopeChoice::AllUsers)
         {
             if (!outCurrentlyElevated)
-                return relaunchElevated(L"--allusers");
+            {
+                std::wstring args = L"--allusers";
+                if (applyThumbLut)
+                    args += L" --thumb-lut";
+                return relaunchElevated(args);
+            }
             outInstallAllUsers = true;
         }
     }
 
+    if (outApplyThumbLut)
+        *outApplyThumbLut = applyThumbLut;
     return ScopeResolveOutcome::Proceed;
 }
 } // namespace crmsetup

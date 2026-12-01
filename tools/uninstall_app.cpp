@@ -52,6 +52,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     bool quiet = false;
+    bool currentUserOnly = false;
     int argc = 0;
     if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc))
     {
@@ -60,6 +61,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             if (_wcsicmp(argv[i], L"/quiet") == 0 || _wcsicmp(argv[i], L"--quiet") == 0 ||
                 _wcsicmp(argv[i], L"/SILENT") == 0 || _wcsicmp(argv[i], L"/VERYSILENT") == 0)
                 quiet = true;
+            else if (_wcsicmp(argv[i], L"--currentuser") == 0 || _wcsicmp(argv[i], L"/CURRENTUSER") == 0)
+                currentUserOnly = true;
         }
         LocalFree(argv);
     }
@@ -91,7 +94,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 
     const std::wstring selfPath = crmsetup::GetExecutablePath();
 
-    if (hasSystemInstall && !crmsetup::IsProcessElevated())
+    if (!currentUserOnly && hasSystemInstall && !crmsetup::IsProcessElevated())
     {
         if (selfPath.empty())
         {
@@ -135,7 +138,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     };
 
     unregisterScope(HKEY_CURRENT_USER, hkcuDll, userDir, true);
-    if (crmsetup::IsProcessElevated())
+    if (!currentUserOnly && crmsetup::IsProcessElevated())
         unregisterScope(HKEY_LOCAL_MACHINE, hklmDll, adminDir, false);
 
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
