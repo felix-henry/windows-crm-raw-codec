@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CRMCodec VERSION 0.4.1 LANGUAGES CXX RC)
+project(CRMCodec VERSION 0.4.2 LANGUAGES CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "CRMCodec only supports Windows.")
@@ -263,7 +263,7 @@ target_link_options(crm_probe PRIVATE
 # test_thumb.exe - Shell IThumbnailProvider & concurrency verification CLI
 # ----------------------------------------------------------------------------
 add_executable(test_thumb
-    tools/test_thumb.cpp
+    tests/cpp/test_thumb.cpp
     tools/Tools.rc
     src/ComUtil.h
     src/Guid.h
@@ -363,7 +363,7 @@ target_link_libraries(CRMMediaSource PRIVATE
 # test_mf_source.exe - Media Foundation Source & Demuxer verification CLI
 # ----------------------------------------------------------------------------
 add_executable(test_mf_source
-    tools/test_mf_source.cpp
+    tests/cpp/test_mf_source.cpp
     tools/Tools.rc
     src/CrmDemuxer.cpp
     src/CrmDemuxer.h
@@ -479,7 +479,7 @@ target_link_options(CRMVideoDecoder PRIVATE
 # test_mf_decoder.exe - CRMMediaSource -> CRMVideoDecoder MFT pipeline CLI
 # ----------------------------------------------------------------------------
 add_executable(test_mf_decoder
-    tools/test_mf_decoder.cpp
+    tests/cpp/test_mf_decoder.cpp
     tools/Tools.rc
     src/ComUtil.h
     src/Guid.h

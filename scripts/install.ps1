@@ -167,7 +167,7 @@ if ($InPlace) {
         if (Test-Path $VcompDll) {
             Copy-FileSafe $VcompDll (Join-Path $TargetDir "vcomp140.dll")
         }
-        foreach ($extra in @("Install.exe", "Uninstall.exe", "crm_probe.exe", "test_thumb.exe", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSE.LGPL.LibRaw.txt", "LICENSE.CDDL.LibRaw.txt", "COPYRIGHT.LibRaw.txt")) {
+        foreach ($extra in @("Install.exe", "Uninstall.exe", "crm_probe.exe", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSE.LGPL.LibRaw.txt", "LICENSE.CDDL.LibRaw.txt", "COPYRIGHT.LibRaw.txt")) {
             $srcExtra = Join-Path $SourceDir $extra
             if (Test-Path $srcExtra) {
                 Copy-FileSafe $srcExtra (Join-Path $TargetDir $extra)

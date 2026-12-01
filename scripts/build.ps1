@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds LibRaw (OpenMP), CRMThumbnailProvider.dll, crm_probe.exe, test_thumb.exe, Install.exe, Uninstall.exe, and optional release packages in dist\.
+    Builds LibRaw (OpenMP), CRMThumbnailProvider.dll, crm_probe.exe, Install.exe, Uninstall.exe, test binaries, and optional release packages in dist\.
 .PARAMETER LibRawPath
     Optional path to an existing LibRaw checkout (default: third_party\LibRaw).
 .PARAMETER Arch
@@ -101,7 +101,7 @@ if ($Package) {
     New-Item -ItemType Directory -Force $stageDir | Out-Null
     New-Item -ItemType Directory -Force (Join-Path $stageDir "scripts") | Out-Null
 
-    foreach ($file in @("Install.exe", "Uninstall.exe", "CRMThumbnailProvider.dll", "libraw.dll", "vcomp140.dll", "crm_probe.exe", "test_thumb.exe")) {
+    foreach ($file in @("Install.exe", "Uninstall.exe", "CRMThumbnailProvider.dll", "libraw.dll", "vcomp140.dll", "crm_probe.exe")) {
         $src = Join-Path $binDir $file
         if (Test-Path $src) {
             Copy-Item -Path $src -Destination $stageDir -Force

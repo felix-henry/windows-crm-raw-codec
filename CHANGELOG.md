@@ -3,6 +3,12 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
+## v0.4.2
+
+- **Modular Test Suite & Clean User Packages (`tests/` & `tests/cpp/`)**:
+  - Moved C++ test harnesses (`test_thumb.cpp`, `test_mf_source.cpp`, `test_mf_decoder.cpp`) from `tools/` to `tests/cpp/` (updated `CMakeLists.txt` targets and `.github/workflows/build-release.yml` CI test artifact collection) and excluded `test_thumb.exe` from end-user portable ZIPs, `Setup.exe` payloads, and `install.ps1` / `update.ps1` / `Install.exe` installations (`tools/` now holds only user-facing CLI/installer utilities).
+  - Split `tests/run_tests.ps1` into focused modules sharing `tests/TestHelpers.ps1`: `tests/test_releases.ps1`, `tests/test_stack_audit.ps1`, `tests/test_thumbnails.ps1`, `tests/test_media_pipeline.ps1`, and `tests/test_packaging_e2e.ps1` (preserving default `-IncludeInstallTests` behavior while adding `-Suite Releases|Stack|Thumbnails|Media|Packaging`).
+
 ## v0.4.1
 
 - **Windows 11 Dark Native Installer & Uninstaller UI with Smart Maintenance Mode (`tools/SetupUi.*`, `tools/InstallCore.h`, `tools/UninstallCore.h`)**:

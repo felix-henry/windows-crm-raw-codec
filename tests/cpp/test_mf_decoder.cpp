@@ -13,8 +13,8 @@
 #include <shlwapi.h>
 #include <wincodec.h>
 
-#include "../src/ComUtil.h"
-#include "../src/Guid.h"
+#include "../../src/ComUtil.h"
+#include "../../src/Guid.h"
 
 #include <algorithm>
 #include <cstdint>

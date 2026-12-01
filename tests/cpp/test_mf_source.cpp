@@ -9,9 +9,9 @@
 #include <mfobjects.h>
 #include <shlwapi.h>
 
-#include "../src/ComUtil.h"
-#include "../src/CrmDemuxer.h"
-#include "../src/Guid.h"
+#include "../../src/ComUtil.h"
+#include "../../src/CrmDemuxer.h"
+#include "../../src/Guid.h"
 
 #include <cstdint>
 #include <cstdio>

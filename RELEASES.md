@@ -3,6 +3,14 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v0.4.2
+
+Maintenance pre-release separating internal C++ and PowerShell test suites from end-user packages (`tools/` vs. `tests/`), making user installs cleaner and allowing targeted test runs in CI and local builds.
+
+### 🧹 Modular Test Suite & Cleaner End-User Packages
+- **Test Binaries Excluded from User Downloads:** Moved `test_thumb.cpp`, `test_mf_source.cpp`, and `test_mf_decoder.cpp` into `tests/cpp/` and removed `test_thumb.exe` from the portable ZIP, `Setup.exe` payload, `Install.exe`, `install.ps1`, and `update.ps1`—keeping user packages focused on the codec, installers, and `crm_probe.exe`.
+- **Modular Test Runner (`tests/run_tests.ps1`):** Split verification into focused scripts (`test_releases.ps1`, `test_stack_audit.ps1`, `test_thumbnails.ps1`, `test_media_pipeline.ps1`, `test_packaging_e2e.ps1` + `TestHelpers.ps1`) with optional `-Suite` filtering while preserving CI `test_*.exe` coverage (`x64` & `ARM64`).
+
 ## v0.4.1
 
 UX pre-release replacing the default Windows dialogs in `Setup.exe`, `Install.exe`, and `Uninstall.exe` with a native Windows 11 dark installer interface, context-aware maintenance actions, and per-user/all-users uninstall selection.

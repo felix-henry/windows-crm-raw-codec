@@ -87,7 +87,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
             const wchar_t* optionalFiles[] = {
                 L"vcomp140.dll",
                 L"crm_probe.exe",
-                L"test_thumb.exe",
                 L"Uninstall.exe",
                 L"README.md",
                 L"LICENSE",

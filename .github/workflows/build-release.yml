@@ -160,7 +160,7 @@ jobs:
             build/bin/libraw.dll
             build/bin/vcomp140.dll
             build/bin/crm_probe.exe
-            build/bin/test_thumb.exe
+            build/bin/test_*.exe
             build/bin/Install.exe
             build/bin/Uninstall.exe
             build/bin/Setup.exe

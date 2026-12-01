@@ -258,7 +258,7 @@ try {
         Copy-FileSafe $src (Join-Path $TargetDir $req)
     }
 
-    foreach ($opt in @("vcomp140.dll", "crm_probe.exe", "test_thumb.exe", "Install.exe", "Uninstall.exe", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSE.LGPL.LibRaw.txt", "LICENSE.CDDL.LibRaw.txt", "COPYRIGHT.LibRaw.txt")) {
+    foreach ($opt in @("vcomp140.dll", "crm_probe.exe", "Install.exe", "Uninstall.exe", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSE.LGPL.LibRaw.txt", "LICENSE.CDDL.LibRaw.txt", "COPYRIGHT.LibRaw.txt")) {
         $src = Join-Path $localCandidate $opt
         if (Test-Path $src) {
             Copy-FileSafe $src (Join-Path $TargetDir $opt)

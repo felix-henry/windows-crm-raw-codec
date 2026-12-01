@@ -15,8 +15,8 @@
 #include <filesystem>
 #include <string>
 #include <vector>
-#include "../src/ComUtil.h"
-#include "../src/Guid.h"
+#include "../../src/ComUtil.h"
+#include "../../src/Guid.h"
 
 namespace
 {
