@@ -3,6 +3,15 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v0.4.0
+
+Milestone pre-release adding Direct3D 11 hardware-accelerated HLSL compute-shader Bayer debayering (`IMFDXGIDeviceManager`) to `CRMVideoDecoder.dll`, cutting 7K color/demosaic work onto the GPU with zero-readback texture output.
+
+### 🚀 Direct3D 11 GPU Debayer Pipeline & HLSL Shaders
+- **Zero-Readback Direct3D 11 MFT Interop (`MF_SA_D3D11_AWARE`):** Accepts `IMFDXGIDeviceManager` via `MFT_MESSAGE_SET_D3D_MANAGER` and outputs hardware `ID3D11Texture2D` / `IMFDXGIBuffer` samples (`NV12`, `P010`, and `RGB32`), falling back automatically to the CPU pool when no DXGI manager is provided.
+- **Precompiled `cs_5_0` HLSL Compute Shaders (`CrmDebayer.hlsl`):** Uploads unpacked 16-bit Bayer frames (`R16_UINT`) and performs `Quarter` 4×4, `Half` 2×2, `Full` Bilinear (`GpuDemosaicQuality=0`), or 1-pass **Malvar-He-Cutler 5×5 HQ** (`GpuDemosaicQuality=1`) debayering, per-channel black/WB calibration, `rgb_cam` matrix transform, sRGB curve, and BT.709 YUV packing on the GPU.
+- **GPU Benchmarking & Pipeline Tests:** Extended `crm_probe.exe --bench --gpu [--demosaic hq|bilinear]` and `test_mf_decoder.exe --gpu` (more than 3× faster Full 7K `6960×4640` throughput on `NVIDIA GeForce RTX 2060`: `11.08 fps` GPU `MalvarHQ` vs. `3.58 fps` CPU).
+
 ## v0.3.1
 
 Maintenance pre-release switching Windows Explorer `.CRM` thumbnails back to unfiltered original camera previews by default (`CLog2`/`CLog3`/`PQ`/`HLG` appear authentically as shot), with an optional Viewing-LUT checkbox in the installer.

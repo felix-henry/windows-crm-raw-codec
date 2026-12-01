@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CRMCodec VERSION 0.3.1 LANGUAGES CXX RC)
+project(CRMCodec VERSION 0.4.0 LANGUAGES CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "CRMCodec only supports Windows.")
@@ -15,6 +15,54 @@ if(_CRM_PROC MATCHES "ARM64|AARCH64")
 else()
     set(_CRM_OPENMP_ARCH "x64")
 endif()
+
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(STATUS "CRMCodec configured for 64-bit (${_CRM_OPENMP_ARCH})")
+endif()
+
+# ----------------------------------------------------------------------------
+# Compile HLSL Compute Shaders (fxc cs_5_0 -> header bytecode arrays)
+# ----------------------------------------------------------------------------
+file(GLOB _FXC_CANDIDATES LIST_DIRECTORIES false
+    "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/bin/*/x64/fxc.exe"
+    "$ENV{WindowsSdkDir}/bin/*/x64/fxc.exe"
+    "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64/fxc.exe"
+)
+if(_FXC_CANDIDATES)
+    list(SORT _FXC_CANDIDATES COMPARE NATURAL ORDER DESCENDING)
+    list(GET _FXC_CANDIDATES 0 CRM_FXC_EXE)
+endif()
+if(NOT CRM_FXC_EXE)
+    find_program(CRM_FXC_EXE fxc)
+endif()
+if(NOT CRM_FXC_EXE)
+    message(FATAL_ERROR "Windows SDK fxc.exe not found (required for HLSL compute shaders).")
+endif()
+message(STATUS "Using HLSL shader compiler: ${CRM_FXC_EXE}")
+
+set(CRM_SHADER_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${CRM_SHADER_GEN_DIR}")
+set(CRM_HLSL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/CrmDebayer.hlsl")
+
+function(crm_add_hlsl_cs ENTRY OUT_HEADER VAR_NAME)
+    add_custom_command(
+        OUTPUT "${CRM_SHADER_GEN_DIR}/${OUT_HEADER}"
+        COMMAND "${CRM_FXC_EXE}" /nologo /WX /T cs_5_0 /E "${ENTRY}" /Fh "${CRM_SHADER_GEN_DIR}/${OUT_HEADER}" /Vn "${VAR_NAME}" "${CRM_HLSL_SRC}"
+        DEPENDS "${CRM_HLSL_SRC}"
+        COMMENT "Compiling HLSL compute shader ${ENTRY} -> ${OUT_HEADER}"
+        VERBATIM
+    )
+endfunction()
+
+crm_add_hlsl_cs(CSDebayerToRgba  CrmDebayerToRgba.h  g_csDebayerToRgba)
+crm_add_hlsl_cs(CSPackRgbaToNv12 CrmPackRgbaToNv12.h g_csPackRgbaToNv12)
+crm_add_hlsl_cs(CSPackRgbaToP010 CrmPackRgbaToP010.h g_csPackRgbaToP010)
+
+add_custom_target(CRMShaders DEPENDS
+    "${CRM_SHADER_GEN_DIR}/CrmDebayerToRgba.h"
+    "${CRM_SHADER_GEN_DIR}/CrmPackRgbaToNv12.h"
+    "${CRM_SHADER_GEN_DIR}/CrmPackRgbaToP010.h"
+)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -152,6 +200,8 @@ add_executable(crm_probe
     src/CrmDemuxer.h
     src/CrmFrameDecoder.cpp
     src/CrmFrameDecoder.h
+    src/CrmGpuDebayer.cpp
+    src/CrmGpuDebayer.h
     src/CrmIsoBmff.h
     src/StreamDatastream.cpp
     src/StreamDatastream.h
@@ -196,7 +246,14 @@ target_link_libraries(crm_probe PRIVATE
     ole32
     shlwapi
     psapi
+    d3d11
+    dxgi
+    mfplat
+    mfuuid
 )
+
+add_dependencies(crm_probe CRMShaders)
+target_include_directories(crm_probe PRIVATE "${CRM_SHADER_GEN_DIR}")
 
 target_link_options(crm_probe PRIVATE
     "/DELAYLOAD:libraw.dll"
@@ -362,6 +419,8 @@ add_library(CRMVideoDecoder SHARED
     src/CrmVideoDecoderMft.h
     src/CrmFrameDecoder.cpp
     src/CrmFrameDecoder.h
+    src/CrmGpuDebayer.cpp
+    src/CrmGpuDebayer.h
     src/CrmIsoBmff.h
     src/DllLoadUtil.h
     src/VideoDecoderRegistry.cpp
@@ -372,6 +431,9 @@ add_library(CRMVideoDecoder SHARED
     src/CrmVideoDecoder.def
     src/CrmVideoDecoder.rc
 )
+
+add_dependencies(CRMVideoDecoder CRMShaders)
+target_include_directories(CRMVideoDecoder PRIVATE "${CRM_SHADER_GEN_DIR}")
 
 set_target_properties(CRMVideoDecoder PROPERTIES
     OUTPUT_NAME "CRMVideoDecoder"
@@ -403,6 +465,8 @@ target_link_libraries(CRMVideoDecoder PRIVATE
     mfplat
     mfuuid
     mf
+    d3d11
+    dxgi
     ole32
     advapi32
 )
@@ -456,6 +520,8 @@ target_link_libraries(test_mf_decoder PRIVATE
     mfplat
     mfuuid
     mf
+    d3d11
+    dxgi
     ole32
     shlwapi
 )

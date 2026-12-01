@@ -29,6 +29,20 @@ enum class CrmOutputPixelFormat : uint32_t
     P010 = 2   // 10-bit 4:2:0 MSB-aligned Y + interleaved UV
 };
 
+struct CrmColorMetadata
+{
+    bool valid = false;
+    bool isLogOrHdr = false;
+    uint32_t rawWidth = 0;
+    uint32_t rawHeight = 0;
+    uint32_t cropLeft = 0;
+    uint32_t cropTop = 0;
+    uint8_t bayerQuadColor[4]{}; // colors for (0,0),(0,1),(1,0),(1,1) relative to active crop top/left: 0=R,1=G,2=B
+    float black[4]{};
+    float scale[4]{};
+    float matrix[3][3]{}; // camera RGB -> linear Rec.709/sRGB
+};
+
 struct CrmFrameDecoderConfig
 {
     std::vector<uint8_t> singleFrameTemplate;
@@ -38,6 +52,7 @@ struct CrmFrameDecoderConfig
     uint32_t srcHeight = 0;
     uint32_t gammaId = 0;
     uint32_t gammaFlags = 0;
+    bool rawOnly = false;
     CrmProxyScale proxyScale = CrmProxyScale::Half;
     CrmOutputPixelFormat outputFormat = CrmOutputPixelFormat::NV12;
 };
@@ -53,6 +68,8 @@ struct CrmDecodedFrame
     uint32_t stride = 0; // bytes per Y/RGB row
     CrmOutputPixelFormat format = CrmOutputPixelFormat::NV12;
     std::vector<uint8_t> data;
+    CrmColorMetadata colorMeta{};
+    std::vector<uint16_t> rawBayer;
     double openMs = 0.0;
     double unpackMs = 0.0;
     double convertMs = 0.0;

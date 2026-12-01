@@ -18,6 +18,7 @@
 #include "../src/ComUtil.h"
 #include "../src/CrmDemuxer.h"
 #include "../src/CrmFrameDecoder.h"
+#include "../src/CrmGpuDebayer.h"
 #include "../src/CrmProbe.h"
 
 namespace
@@ -99,10 +100,12 @@ const char* CustomPictureGammaLabel(const CrmProbeReport& r)
 struct BenchResult
 {
     bool ran = false;
+    bool gpuUsed = false;
     uint32_t framesDecoded = 0;
     uint32_t poolThreads = 0;
     uint32_t outWidth = 0;
     uint32_t outHeight = 0;
+    std::wstring gpuAdapter;
     double firstOpenMs = 0.0;
     double firstUnpackMs = 0.0;
     double firstConvertMs = 0.0;
@@ -123,6 +126,8 @@ struct WorkerArgs
     bool hasSeekMs = false;
     int64_t seekMs = 0;
     bool runBench = false;
+    bool benchGpu = false;
+    CrmGpuDemosaicQuality benchDemosaic = CrmGpuDemosaicQuality::MalvarHQ;
     uint32_t benchFrames = 24;
     uint32_t benchThreads = 0;
     CrmProxyScale benchProxy = CrmProxyScale::Half;
@@ -162,10 +167,25 @@ HRESULT RunDecodeBenchmark(const CrmDemuxer& demuxer, WorkerArgs& args)
     cfg.srcHeight = v.height;
     cfg.gammaId = demuxer.Info().gamma.customGammaId;
     cfg.gammaFlags = demuxer.Info().gamma.customGammaFlags;
+    cfg.rawOnly = args.benchGpu;
     cfg.proxyScale = args.benchProxy;
     cfg.outputFormat = args.benchFmt;
 
     ComputeProxyOutputDimensions(cfg.srcWidth, cfg.srcHeight, cfg.proxyScale, args.benchResult.outWidth, args.benchResult.outHeight);
+
+    std::unique_ptr<CrmGpuDebayer> gpu;
+    if (args.benchGpu)
+    {
+        gpu = std::make_unique<CrmGpuDebayer>();
+        HRESULT gpuHr = gpu->InitializeStandalone();
+        if (FAILED(gpuHr))
+        {
+            std::fprintf(stderr, "D3D11 GPU debayer init failed (hr=0x%08X)\n", gpuHr);
+            return gpuHr;
+        }
+        args.benchResult.gpuUsed = true;
+        args.benchResult.gpuAdapter = gpu->AdapterName();
+    }
 
     // 1. Measure single-frame Zero-Reopen latency on frame 0
     std::vector<uint8_t> frame0Bytes;
@@ -180,14 +200,26 @@ HRESULT RunDecodeBenchmark(const CrmDemuxer& demuxer, WorkerArgs& args)
 
     CrmDecodedFrame f0{};
     hr = singleDec->DecodeFrame(
-        frame0Bytes.data(), frame0Bytes.size(), v.frames[0].pts100ns, v.frames[0].duration100ns, 0, true, f0);
+        frame0Bytes.data(), frame0Bytes.size(), v.frames[0].pts100ns, v.frames[0].duration100ns, 0, !args.benchGpu, f0);
     if (FAILED(hr))
         return hr;
 
+    double gpuMs = 0.0;
+    if (args.benchGpu)
+    {
+        IMFSample* gpuSample = nullptr;
+        hr = gpu->ProcessToDxgiSample(
+            f0, cfg.proxyScale, cfg.outputFormat, args.benchDemosaic, nullptr, &gpuSample, &gpuMs);
+        if (gpuSample)
+            gpuSample->Release();
+        if (FAILED(hr))
+            return hr;
+    }
+
     args.benchResult.firstOpenMs = f0.openMs;
     args.benchResult.firstUnpackMs = f0.unpackMs;
-    args.benchResult.firstConvertMs = f0.convertMs;
-    args.benchResult.firstTotalMs = f0.openMs + f0.unpackMs + f0.convertMs;
+    args.benchResult.firstConvertMs = args.benchGpu ? (f0.convertMs + gpuMs) : f0.convertMs;
+    args.benchResult.firstTotalMs = f0.openMs + f0.unpackMs + args.benchResult.firstConvertMs;
     singleDec.reset();
     f0 = {};
     frame0Bytes.clear();
@@ -229,6 +261,16 @@ HRESULT RunDecodeBenchmark(const CrmDemuxer& demuxer, WorkerArgs& args)
         const HRESULT popHr = pool->PopCompletedFrame(df, INFINITE);
         if (FAILED(popHr) || popHr == S_FALSE)
             break;
+        if (args.benchGpu)
+        {
+            IMFSample* gpuSample = nullptr;
+            const HRESULT gpuHr = gpu->ProcessToDxgiSample(
+                df, cfg.proxyScale, cfg.outputFormat, args.benchDemosaic, nullptr, &gpuSample, nullptr);
+            if (gpuSample)
+                gpuSample->Release();
+            if (FAILED(gpuHr))
+                break;
+        }
         ++decoded;
     }
     producer.join();
@@ -374,7 +416,7 @@ void PrintUsage()
         "                     [--tracks] [--audio-info] [--audio-out <out.wav>] [--audio-channels 2|4]\n"
         "                     [--seek-ms <ms>]\n"
         "                     [--bench] [--bench-frames N] [--proxy full|half|quarter]\n"
-        "                     [--fmt nv12|p010|rgb32] [--threads N]\n");
+        "                     [--fmt nv12|p010|rgb32] [--threads N] [--gpu] [--demosaic hq|bilinear]\n");
 }
 } // namespace
 
@@ -473,6 +515,18 @@ int wmain(int argc, wchar_t** argv)
         else if (wcscmp(argv[i], L"--threads") == 0 && i + 1 < argc)
         {
             args.benchThreads = static_cast<uint32_t>((std::max)(0, _wtoi(argv[++i])));
+        }
+        else if (wcscmp(argv[i], L"--gpu") == 0)
+        {
+            args.benchGpu = true;
+        }
+        else if (wcscmp(argv[i], L"--demosaic") == 0 && i + 1 < argc)
+        {
+            const wchar_t* dm = argv[++i];
+            if (_wcsicmp(dm, L"bilinear") == 0)
+                args.benchDemosaic = CrmGpuDemosaicQuality::Bilinear;
+            else
+                args.benchDemosaic = CrmGpuDemosaicQuality::MalvarHQ;
         }
         else if (wcscmp(argv[i], L"--low-stack") == 0)
         {
@@ -678,13 +732,27 @@ int wmain(int argc, wchar_t** argv)
             const char* fmtStr = (args.benchFmt == CrmOutputPixelFormat::P010)
                                      ? "P010"
                                      : (args.benchFmt == CrmOutputPixelFormat::RGB32 ? "RGB32" : "NV12");
+            if (br.gpuUsed)
+            {
+                const char* dmStr = (args.benchDemosaic == CrmGpuDemosaicQuality::Bilinear) ? "Bilinear" : "MalvarHQ";
+                std::wprintf(
+                    L"Decode Benchmark     : %S %ux%u %S (%u pool threads, GPU D3D11 [%s], %S)\n"
+                    L"  First Frame (Seek) : %.1f ms total (open=%.2f ms, unpack=%.1f ms, raw+gpu=%.1f ms)\n",
+                    proxyStr, br.outWidth, br.outHeight, fmtStr, br.poolThreads,
+                    br.gpuAdapter.empty() ? L"Adapter" : br.gpuAdapter.c_str(), dmStr,
+                    br.firstTotalMs, br.firstOpenMs, br.firstUnpackMs, br.firstConvertMs);
+            }
+            else
+            {
+                std::printf(
+                    "Decode Benchmark     : %s %ux%u %s (%u pool threads, CPU)\n"
+                    "  First Frame (Seek) : %.1f ms total (open=%.2f ms, unpack=%.1f ms, color/fmt=%.1f ms)\n",
+                    proxyStr, br.outWidth, br.outHeight, fmtStr, br.poolThreads,
+                    br.firstTotalMs, br.firstOpenMs, br.firstUnpackMs, br.firstConvertMs);
+            }
             std::printf(
-                "Decode Benchmark     : %s %ux%u %s (%u pool threads)\n"
-                "  First Frame (Seek) : %.1f ms total (open=%.2f ms, unpack=%.1f ms, color/fmt=%.1f ms)\n"
                 "  Ring-Buffer Run    : %u frames in %.1f ms -> %.2f fps (%.1f ms/frame avg)\n"
                 "  CPU / Peak Memory  : %.1f%% CPU, %.1f MB Peak Working Set\n",
-                proxyStr, br.outWidth, br.outHeight, fmtStr, br.poolThreads,
-                br.firstTotalMs, br.firstOpenMs, br.firstUnpackMs, br.firstConvertMs,
                 br.framesDecoded, br.totalElapsedMs, br.fps,
                 (br.framesDecoded > 0) ? (br.totalElapsedMs / br.framesDecoded) : 0.0,
                 br.cpuPercent, br.peakWorkingSetMb);

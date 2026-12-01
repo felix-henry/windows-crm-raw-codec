@@ -85,17 +85,28 @@ uint32_t ComputeSampleSize(uint32_t width, uint32_t height, CrmOutputPixelFormat
 CrmVideoDecoderMft::CrmVideoDecoderMft()
 {
     VideoDecoderModuleAddRef();
-    MFCreateAttributes(&attrs_, 2);
+    if (SUCCEEDED(MFCreateAttributes(&attrs_, 2)) && attrs_)
+    {
+        attrs_->SetUINT32(MF_SA_D3D11_AWARE, TRUE);
+        attrs_->SetUINT32(MFT_SUPPORT_DYNAMIC_FORMAT_CHANGE, TRUE);
+    }
+    if (SUCCEEDED(MFCreateAttributes(&outStreamAttrs_, 1)) && outStreamAttrs_)
+    {
+        outStreamAttrs_->SetUINT32(MF_SA_D3D11_AWARE, TRUE);
+    }
 }
 
 CrmVideoDecoderMft::~CrmVideoDecoderMft()
 {
     pool_.Stop();
+    gpuDebayer_.Shutdown();
     isDraining_ = false;
     if (outputType_)
         outputType_->Release();
     if (inputType_)
         inputType_->Release();
+    if (outStreamAttrs_)
+        outStreamAttrs_->Release();
     if (attrs_)
         attrs_->Release();
     VideoDecoderModuleRelease();
@@ -176,6 +187,8 @@ HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::GetOutputStreamInfo(DWORD dwOutput
     pStreamInfo->dwFlags = MFT_OUTPUT_STREAM_WHOLE_SAMPLES |
                            MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER |
                            MFT_OUTPUT_STREAM_FIXED_SAMPLE_SIZE;
+    if (IsGpuPathActiveLocked())
+        pStreamInfo->dwFlags |= MFT_OUTPUT_STREAM_PROVIDES_SAMPLES;
     pStreamInfo->cbSize = ComputeOutputBufferSizeLocked();
     pStreamInfo->cbAlignment = 16;
     return S_OK;
@@ -206,9 +219,14 @@ HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::GetOutputStreamAttributes(DWORD dw
 {
     if (dwOutputStreamID != 0)
         return MF_E_INVALIDSTREAMNUMBER;
-    if (ppAttributes)
-        *ppAttributes = nullptr;
-    return E_NOTIMPL;
+    if (!ppAttributes)
+        return E_POINTER;
+    *ppAttributes = nullptr;
+    if (!outStreamAttrs_)
+        return E_UNEXPECTED;
+    *ppAttributes = outStreamAttrs_;
+    outStreamAttrs_->AddRef();
+    return S_OK;
 }
 
 HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::DeleteInputStream(DWORD) { return E_NOTIMPL; }
@@ -314,12 +332,22 @@ HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::GetOutputAvailableType(
     return BuildOutputMediaType(dwTypeIndex, ppType);
 }
 
+bool CrmVideoDecoderMft::IsGpuPathActiveLocked() const
+{
+    return enableGpuDebayer_ && gpuDebayer_.IsInitialized() && gpuDebayer_.HasDxgiManager();
+}
+
 void CrmVideoDecoderMft::LoadTuningLocked()
 {
     // PlaybackQuality: 0=Full, 1=Half (default real-time CPU proxy), 2=Quarter
     const DWORD q = ReadTuningDword(L"PlaybackQuality", 1u);
     poolCfg_.proxyScale = MapDwordToProxyScale(q);
     workerThreads_ = ReadTuningDword(L"DecoderThreads", 0u);
+    enableGpuDebayer_ = (ReadTuningDword(L"EnableGpuDebayer", 1u) != 0);
+    gpuQuality_ = (ReadTuningDword(L"GpuDemosaicQuality", 1u) != 0)
+                      ? CrmGpuDemosaicQuality::MalvarHQ
+                      : CrmGpuDemosaicQuality::Bilinear;
+    poolCfg_.rawOnly = IsGpuPathActiveLocked();
 }
 
 HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::SetInputType(
@@ -556,7 +584,7 @@ DWORD CrmVideoDecoderMft::ComputeOutputBufferSizeLocked() const
     return ComputeSampleSize(outW, outH, poolCfg_.outputFormat);
 }
 
-HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::ProcessMessage(MFT_MESSAGE_TYPE eMessage, ULONG_PTR)
+HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::ProcessMessage(MFT_MESSAGE_TYPE eMessage, ULONG_PTR ulParam)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     switch (eMessage)
@@ -578,6 +606,43 @@ HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::ProcessMessage(MFT_MESSAGE_TYPE eM
         pool_.Stop();
         isDraining_ = false;
         return S_OK;
+    case MFT_MESSAGE_SET_D3D_MANAGER:
+    {
+        const bool wasRunning = pool_.IsRunning();
+        pool_.Stop();
+        isDraining_ = false;
+        gpuDebayer_.Shutdown();
+
+        HRESULT hr = S_OK;
+        if (ulParam != 0)
+        {
+            LoadTuningLocked();
+            if (enableGpuDebayer_)
+            {
+                auto* unk = reinterpret_cast<IUnknown*>(ulParam);
+                IMFDXGIDeviceManager* mgr = nullptr;
+                if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(&mgr))) && mgr)
+                {
+                    hr = gpuDebayer_.InitializeFromDxgiManager(mgr);
+                    mgr->Release();
+                    if (FAILED(hr))
+                    {
+                        // Non-fatal: fall back cleanly to CPU debayer path if D3D11 init fails
+                        gpuDebayer_.Shutdown();
+                        hr = S_OK;
+                    }
+                }
+                else
+                {
+                    hr = E_NOINTERFACE;
+                }
+            }
+        }
+        poolCfg_.rawOnly = IsGpuPathActiveLocked();
+        if (SUCCEEDED(hr) && wasRunning && inputType_ && outputType_)
+            hr = EnsurePoolStartedLocked();
+        return hr;
+    }
     default:
         return S_OK;
     }
@@ -645,14 +710,21 @@ HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::ProcessOutput(
         *pdwStatus = 0;
     if (dwFlags != 0 || cOutputBufferCount != 1 || !pOutputSamples)
         return E_INVALIDARG;
-    if (pOutputSamples[0].dwStreamID != 0 || !pOutputSamples[0].pSample)
+    if (pOutputSamples[0].dwStreamID != 0)
         return E_INVALIDARG;
 
     bool shouldWaitForFrame = false;
+    bool useGpu = false;
+    CrmProxyScale proxyScale = CrmProxyScale::Half;
+    CrmOutputPixelFormat outFmt = CrmOutputPixelFormat::NV12;
+    CrmGpuDemosaicQuality gpuQual = CrmGpuDemosaicQuality::MalvarHQ;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!inputType_ || !outputType_)
             return MF_E_TRANSFORM_TYPE_NOT_SET;
+        useGpu = IsGpuPathActiveLocked();
+        if (!useGpu && !pOutputSamples[0].pSample)
+            return E_INVALIDARG;
         if (!pool_.IsRunning())
             return MF_E_TRANSFORM_NEED_MORE_INPUT;
 
@@ -661,6 +733,9 @@ HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::ProcessOutput(
         shouldWaitForFrame = pool_.HasReadyOutput() || !pool_.CanAcceptInput() || isDraining_;
         if (!shouldWaitForFrame)
             return MF_E_TRANSFORM_NEED_MORE_INPUT;
+        proxyScale = poolCfg_.proxyScale;
+        outFmt = poolCfg_.outputFormat;
+        gpuQual = gpuQuality_;
     }
 
     CrmDecodedFrame decoded{};
@@ -674,7 +749,35 @@ HRESULT STDMETHODCALLTYPE CrmVideoDecoderMft::ProcessOutput(
     if (FAILED(popHr))
         return popHr;
 
+    if (useGpu && !decoded.rawBayer.empty())
+    {
+        IMFSample* callerSample = pOutputSamples[0].pSample;
+        IMFSample* gpuOutSample = nullptr;
+        const HRESULT gpuHr = gpuDebayer_.ProcessToDxgiSample(
+            decoded, proxyScale, outFmt, gpuQual, callerSample, &gpuOutSample);
+        if (FAILED(gpuHr))
+        {
+            if (gpuOutSample)
+                gpuOutSample->Release();
+            return gpuHr;
+        }
+        if (callerSample)
+        {
+            if (gpuOutSample)
+                gpuOutSample->Release();
+        }
+        else
+        {
+            pOutputSamples[0].pSample = gpuOutSample;
+        }
+        pOutputSamples[0].dwStatus = 0;
+        return S_OK;
+    }
+
     IMFSample* outSample = pOutputSamples[0].pSample;
+    if (!outSample)
+        return E_INVALIDARG;
+
     IMFMediaBuffer* outBuf = nullptr;
     HRESULT hr = outSample->GetBufferByIndex(0, &outBuf);
     if (FAILED(hr) || !outBuf)

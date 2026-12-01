@@ -264,10 +264,14 @@ if ($localCrm -and (Test-Path $probeExe)) {
 
                 if ((Test-Path $videoDecoderDll) -and (Test-Path $testDecoderExe)) {
                     & $testDecoderExe $localCrm.FullName --source-dll $mediaSourceDll --decoder-dll $videoDecoderDll --frames 4 --low-stack
-                    if ($LASTEXITCODE -ne 0) { throw "test_mf_decoder.exe pipeline failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+                    if ($LASTEXITCODE -ne 0) { throw "test_mf_decoder.exe CPU pipeline failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+                    & $testDecoderExe $localCrm.FullName --source-dll $mediaSourceDll --decoder-dll $videoDecoderDll --gpu --frames 2 --low-stack
+                    if ($LASTEXITCODE -ne 0) { throw "test_mf_decoder.exe GPU(D3D11) pipeline failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
                     & $probeExe $localCrm.FullName --bench --bench-frames 6 --proxy half --fmt nv12 --low-stack
-                    if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe --bench failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
-                    Write-Host "   CRMVideoDecoder.dll MFT pipeline (NV12/P010/RGB32 + seek) & --bench OK ($($localCrm.Name))." -ForegroundColor Green
+                    if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe --bench (CPU) failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+                    & $probeExe $localCrm.FullName --bench --bench-frames 6 --proxy full --fmt nv12 --gpu --low-stack
+                    if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe --bench --gpu failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
+                    Write-Host "   CRMVideoDecoder.dll CPU + GPU(D3D11) MFT pipeline (NV12/P010/RGB32 + seek) & --bench OK ($($localCrm.Name))." -ForegroundColor Green
                 }
             } finally {
                 Remove-Item -Path $tmpWav -Force -ErrorAction SilentlyContinue

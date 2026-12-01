@@ -3,6 +3,14 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
+## v0.4.0
+
+- **Direct3D 11 GPU Debayer Pipeline (`IMFDXGIDeviceManager` & `cs_5_0` HLSL Compute Shaders)**:
+  - Added `src/shaders/CrmDebayer.hlsl` compiled at build time via Windows SDK `fxc.exe` (`CRMShaders` target in `CMakeLists.txt` generating `CrmDebayerToRgba.h`, `CrmPackRgbaToNv12.h`, and `CrmPackRgbaToP010.h`) implementing `Quarter` 4×4, `Half` 2×2, `Full` Bilinear (`qualityMode=0`), and 1-pass **Malvar-He-Cutler 5×5 HQ** (`qualityMode=1`) Bayer debayering, per-channel black-level/WB scaling, 3×3 `rgb_cam` color matrix, sRGB curve, and BT.709 `NV12`/`P010` YUV packing.
+  - Added `CrmGpuDebayer` (`src/CrmGpuDebayer.h` / `src/CrmGpuDebayer.cpp`) supporting both shared `IMFDXGIDeviceManager` zero-readback `IMFDXGIBuffer` (`ID3D11Texture2D`) output and standalone D3D11 operation (`D3D11_USAGE_DYNAMIC` `R16_UINT` upload, Direct-UAV → `ID3D11VideoProcessor` → WARP split-plane compute fallback for `NV12`/`P010`).
+  - Extended `CrmWorkerDecoder` (`src/CrmFrameDecoder.*`) with `rawOnly` unpacked Bayer output and integrated `MF_SA_D3D11_AWARE` / `MFT_MESSAGE_SET_D3D_MANAGER` / `MFT_OUTPUT_STREAM_PROVIDES_SAMPLES` into `CRMVideoDecoder.dll` (`src/CrmVideoDecoderMft.*`), controlled by `EnableGpuDebayer` and `GpuDemosaicQuality` under `HKCU`/`HKLM\SOFTWARE\CRMCodec`.
+  - Extended `crm_probe.exe --bench --gpu [--demosaic hq|bilinear]`, `test_mf_decoder.exe --gpu`, and `tests/run_tests.ps1` (`MF_SA_D3D11_AWARE` contract checks plus live `NV12`/`P010`/`RGB32` `IMFDXGIBuffer` pipeline and Full 7K MalvarHQ GPU benchmark checks).
+
 ## v0.3.1
 
 - **Authentic Original-Preview Explorer Default (`ThumbnailMode = 2`) & Installer Viewing-LUT Checkbox (`Setup.exe` / `Install.exe`)**:

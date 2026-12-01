@@ -2,6 +2,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <d3d11.h>
+#include <dxgi.h>
 #include <objbase.h>
 #include <mfapi.h>
 #include <mferror.h>
@@ -226,6 +228,31 @@ DWORD WINAPI RunMftContractWorker(LPVOID param)
     }
     if (availIn)
         availIn->Release();
+
+    // Verify D3D11 awareness attributes (GetAttributes & GetOutputStreamAttributes)
+    {
+        IMFAttributes* mftAttrs = nullptr;
+        UINT32 d3dAware = 0;
+        if (FAILED(mft->GetAttributes(&mftAttrs)) || !mftAttrs ||
+            FAILED(mftAttrs->GetUINT32(MF_SA_D3D11_AWARE, &d3dAware)) || d3dAware != TRUE)
+        {
+            std::fprintf(stderr, "MFT missing MF_SA_D3D11_AWARE=TRUE on GetAttributes\n");
+            ++a->failures;
+        }
+        if (mftAttrs)
+            mftAttrs->Release();
+
+        IMFAttributes* outAttrs = nullptr;
+        UINT32 outD3dAware = 0;
+        if (FAILED(mft->GetOutputStreamAttributes(0, &outAttrs)) || !outAttrs ||
+            FAILED(outAttrs->GetUINT32(MF_SA_D3D11_AWARE, &outD3dAware)) || outD3dAware != TRUE)
+        {
+            std::fprintf(stderr, "MFT missing MF_SA_D3D11_AWARE=TRUE on GetOutputStreamAttributes\n");
+            ++a->failures;
+        }
+        if (outAttrs)
+            outAttrs->Release();
+    }
 
     // Reject SetOutputType before SetInputType
     IMFMediaType* dummyOut = nullptr;
@@ -542,8 +569,174 @@ struct LivePipelineArgs
     const wchar_t* outPng = nullptr;
     GUID targetFmt = GUID_NULL; // GUID_NULL -> test NV12, P010 & RGB32
     int frameCount = 4;
+    bool useGpu = false;
     int exitCode = 1;
 };
+
+HRESULT CreateTestD3D11AndManager(
+    ID3D11Device** ppDevice,
+    IMFDXGIDeviceManager** ppMgr,
+    UINT* pResetToken)
+{
+    *ppDevice = nullptr;
+    *ppMgr = nullptr;
+    *pResetToken = 0;
+
+    static constexpr D3D_FEATURE_LEVEL kLevels[] = {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0};
+
+    ID3D11Device* dev = nullptr;
+    D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+    HRESULT hr = D3D11CreateDevice(
+        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+        D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        kLevels, _countof(kLevels), D3D11_SDK_VERSION, &dev, &fl, nullptr);
+    if (FAILED(hr))
+    {
+        hr = D3D11CreateDevice(
+            nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            kLevels, _countof(kLevels), D3D11_SDK_VERSION, &dev, &fl, nullptr);
+    }
+    if (FAILED(hr) || !dev)
+        return FAILED(hr) ? hr : E_FAIL;
+
+    ID3D10Multithread* mt = nullptr;
+    if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&mt))) && mt)
+    {
+        mt->SetMultithreadProtected(TRUE);
+        mt->Release();
+    }
+
+    UINT token = 0;
+    IMFDXGIDeviceManager* mgr = nullptr;
+    hr = MFCreateDXGIDeviceManager(&token, &mgr);
+    if (SUCCEEDED(hr) && mgr)
+        hr = mgr->ResetDevice(dev, token);
+
+    if (SUCCEEDED(hr))
+    {
+        *ppDevice = dev;
+        *ppMgr = mgr;
+        *pResetToken = token;
+    }
+    else
+    {
+        if (mgr)
+            mgr->Release();
+        dev->Release();
+    }
+    return hr;
+}
+
+bool ExtractMftSampleBytes(
+    IMFSample* sample,
+    ID3D11Device* d3dDev,
+    UINT32 w,
+    UINT32 h,
+    const GUID& subtype,
+    DWORD expectedBytes,
+    std::vector<BYTE>& outBytes,
+    bool& outWasDxgiTex)
+{
+    outWasDxgiTex = false;
+    outBytes.clear();
+    if (!sample)
+        return false;
+
+    IMFMediaBuffer* buf = nullptr;
+    if (FAILED(sample->GetBufferByIndex(0, &buf)) || !buf)
+        return false;
+
+    IMFDXGIBuffer* dxgiBuf = nullptr;
+    if (d3dDev && SUCCEEDED(buf->QueryInterface(IID_PPV_ARGS(&dxgiBuf))) && dxgiBuf)
+    {
+        ID3D11Texture2D* tex = nullptr;
+        HRESULT hr = dxgiBuf->GetResource(IID_PPV_ARGS(&tex));
+        dxgiBuf->Release();
+        buf->Release();
+        if (FAILED(hr) || !tex)
+            return false;
+
+        outWasDxgiTex = true;
+        D3D11_TEXTURE2D_DESC td{};
+        tex->GetDesc(&td);
+        if (td.Width != w || td.Height != h)
+        {
+            tex->Release();
+            return false;
+        }
+
+        D3D11_TEXTURE2D_DESC stgDesc = td;
+        stgDesc.MipLevels = 1;
+        stgDesc.ArraySize = 1;
+        stgDesc.Usage = D3D11_USAGE_STAGING;
+        stgDesc.BindFlags = 0;
+        stgDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        stgDesc.MiscFlags = 0;
+
+        ID3D11Texture2D* stg = nullptr;
+        if (FAILED(d3dDev->CreateTexture2D(&stgDesc, nullptr, &stg)) || !stg)
+        {
+            tex->Release();
+            return false;
+        }
+        ID3D11DeviceContext* ctx = nullptr;
+        d3dDev->GetImmediateContext(&ctx);
+        if (!ctx)
+        {
+            stg->Release();
+            tex->Release();
+            return false;
+        }
+        ctx->CopyResource(stg, tex);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        const HRESULT mapHr = ctx->Map(stg, 0, D3D11_MAP_READ, 0, &mapped);
+        bool copyOk = false;
+        if (SUCCEEDED(mapHr))
+        {
+            outBytes.resize(expectedBytes);
+            const auto* srcBase = static_cast<const BYTE*>(mapped.pData);
+            if (subtype == MFVideoFormat_RGB32)
+            {
+                const UINT32 rowBytes = w * 4u;
+                for (UINT32 y = 0; y < h; ++y)
+                    std::memcpy(outBytes.data() + static_cast<size_t>(y) * rowBytes, srcBase + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
+                copyOk = true;
+            }
+            else
+            {
+                const UINT32 rowBytes = (subtype == MFVideoFormat_P010) ? (w * 2u) : w;
+                const size_t yBytes = static_cast<size_t>(rowBytes) * h;
+                for (UINT32 y = 0; y < h; ++y)
+                    std::memcpy(outBytes.data() + static_cast<size_t>(y) * rowBytes, srcBase + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
+                const BYTE* srcUv = srcBase + static_cast<size_t>(h) * mapped.RowPitch;
+                BYTE* dstUv = outBytes.data() + yBytes;
+                for (UINT32 y = 0; y < h / 2u; ++y)
+                    std::memcpy(dstUv + static_cast<size_t>(y) * rowBytes, srcUv + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
+                copyOk = true;
+            }
+            ctx->Unmap(stg, 0);
+        }
+        ctx->Release();
+        stg->Release();
+        tex->Release();
+        return copyOk;
+    }
+
+    BYTE* ptr = nullptr;
+    DWORD curLen = 0;
+    bool ok = false;
+    if (SUCCEEDED(buf->Lock(&ptr, nullptr, &curLen)) && ptr && curLen >= expectedBytes)
+    {
+        outBytes.assign(ptr, ptr + expectedBytes);
+        buf->Unlock();
+        ok = true;
+    }
+    buf->Release();
+    return ok;
+}
 
 DWORD WINAPI RunLivePipelineWorker(LPVOID param)
 {
@@ -578,6 +771,9 @@ DWORD WINAPI RunLivePipelineWorker(LPVOID param)
     IMFTransform* mft = nullptr;
 
     BOOL sel0 = FALSE;
+    ID3D11Device* d3dDev = nullptr;
+    IMFDXGIDeviceManager* dxgiMgr = nullptr;
+    UINT resetToken = 0;
     bool ok = fnDecClass && fnSrcUnload && fnDecUnload &&
               SUCCEEDED(OpenCrmSource(srcMod, a->crmPath, &source, &pd)) &&
               SUCCEEDED(pd->GetStreamDescriptorByIndex(0, &sel0, &sd0)) &&
@@ -586,6 +782,13 @@ DWORD WINAPI RunLivePipelineWorker(LPVOID param)
               SUCCEEDED(fnDecClass(CLSID_CRMVideoDecoderMFT, IID_IClassFactory, reinterpret_cast<void**>(&decFactory))) &&
               SUCCEEDED(decFactory->CreateInstance(nullptr, IID_PPV_ARGS(&mft))) &&
               SUCCEEDED(mft->SetInputType(0, inType, 0));
+    if (ok && a->useGpu)
+    {
+        ok = SUCCEEDED(CreateTestD3D11AndManager(&d3dDev, &dxgiMgr, &resetToken)) &&
+             SUCCEEDED(mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(dxgiMgr)));
+        if (!ok)
+            std::fprintf(stderr, "Failed to initialize D3D11 manager on MFT\n");
+    }
     if (!ok)
         std::fprintf(stderr, "LivePipeline init failed (OpenCrmSource / SetInputType)\n");
 
@@ -664,15 +867,25 @@ DWORD WINAPI RunLivePipelineWorker(LPVOID param)
         }
 
         const int nFrames = (fi == 0) ? a->frameCount : 1;
+        const bool mftProvidesSamples = (osi.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) != 0;
+        if (a->useGpu && !mftProvidesSamples)
+        {
+            std::fprintf(stderr, "Expected MFT_OUTPUT_STREAM_PROVIDES_SAMPLES in GPU mode\n");
+            ok = false;
+        }
+        bool sawDxgiTexture = false;
         int produced = 0;
         int fed = 0;
         while (ok && produced < nFrames)
         {
             IMFSample* outS = nullptr;
             IMFMediaBuffer* outB = nullptr;
-            MFCreateMemoryBuffer(osi.cbSize, &outB);
-            MFCreateSample(&outS);
-            outS->AddBuffer(outB);
+            if (!mftProvidesSamples)
+            {
+                MFCreateMemoryBuffer(osi.cbSize, &outB);
+                MFCreateSample(&outS);
+                outS->AddBuffer(outB);
+            }
 
             MFT_OUTPUT_DATA_BUFFER db{};
             db.pSample = outS;
@@ -680,8 +893,10 @@ DWORD WINAPI RunLivePipelineWorker(LPVOID param)
             HRESULT outHr = mft->ProcessOutput(0, 1, &db, &st);
             if (outHr == MF_E_TRANSFORM_NEED_MORE_INPUT)
             {
-                outB->Release();
-                outS->Release();
+                if (outB)
+                    outB->Release();
+                if (outS)
+                    outS->Release();
                 if (fed < nFrames)
                 {
                     IMFSample* inS = nullptr;
@@ -702,35 +917,60 @@ DWORD WINAPI RunLivePipelineWorker(LPVOID param)
             if (FAILED(outHr))
             {
                 std::fprintf(stderr, "MFT ProcessOutput failed on fmt=%zu frame=%d hr=0x%08X\n", fi, produced, outHr);
-                outB->Release();
-                outS->Release();
+                if (outB)
+                    outB->Release();
+                if (outS)
+                    outS->Release();
+                if (db.pSample && db.pSample != outS)
+                    db.pSample->Release();
                 ok = false;
                 break;
             }
 
-            LONGLONG pts = -1;
-            DWORD outLen = 0;
-            BYTE* ptr = nullptr;
-            outS->GetSampleTime(&pts);
-            outB->Lock(&ptr, nullptr, &outLen);
-            const bool nonZero = ptr && outLen == osi.cbSize && (ptr[0] != 0 || ptr[outLen / 2] != 0);
+            IMFSample* resSample = db.pSample ? db.pSample : outS;
+            std::vector<BYTE> frameBytes;
+            bool wasDxgi = false;
+            const bool gotBytes = resSample && ExtractMftSampleBytes(
+                                                   resSample, d3dDev, outW, outH, wantSub, osi.cbSize, frameBytes, wasDxgi);
+            if (wasDxgi)
+                sawDxgiTexture = true;
+            bool hasNonZero = false;
+            if (gotBytes && frameBytes.size() == osi.cbSize)
+            {
+                const size_t step = (std::max<size_t>)(1u, frameBytes.size() / 256u);
+                for (size_t bi = 0; bi < frameBytes.size(); bi += step)
+                {
+                    if (frameBytes[bi] != 0)
+                    {
+                        hasNonZero = true;
+                        break;
+                    }
+                }
+                if (!hasNonZero && frameBytes.size() >= 2 && frameBytes[1] != 0)
+                    hasNonZero = true;
+            }
+            const bool nonZero = gotBytes && frameBytes.size() == osi.cbSize && hasNonZero;
             if (!nonZero)
             {
-                std::fprintf(stderr, "MFT output buffer check failed (outLen=%lu exp=%lu ptr=%p)\n", outLen, osi.cbSize, static_cast<void*>(ptr));
+                std::fprintf(stderr, "MFT output buffer check failed (got=%d len=%zu exp=%lu)\n",
+                             gotBytes ? 1 : 0, frameBytes.size(), osi.cbSize);
                 ok = false;
             }
 
             if (ok && a->outPng && !firstPngSaved)
             {
-                if (SUCCEEDED(SaveBgraOrNv12ToPng(ptr, outLen, outW, outH, wantSub, a->outPng)))
+                if (SUCCEEDED(SaveBgraOrNv12ToPng(frameBytes.data(), static_cast<DWORD>(frameBytes.size()), outW, outH, wantSub, a->outPng)))
                 {
                     firstPngSaved = true;
                     std::wprintf(L"Saved MFT PNG        : %s (%ux%u)\n", a->outPng, outW, outH);
                 }
             }
-            outB->Unlock();
-            outB->Release();
-            outS->Release();
+            if (outB)
+                outB->Release();
+            if (outS)
+                outS->Release();
+            if (db.pSample && db.pSample != outS)
+                db.pSample->Release();
             ++produced;
         }
 
@@ -770,22 +1010,33 @@ DWORD WINAPI RunLivePipelineWorker(LPVOID param)
                 mft->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
                 IMFSample* outS = nullptr;
                 IMFMediaBuffer* outB = nullptr;
-                MFCreateMemoryBuffer(osi.cbSize, &outB);
-                MFCreateSample(&outS);
-                outS->AddBuffer(outB);
+                if (!mftProvidesSamples)
+                {
+                    MFCreateMemoryBuffer(osi.cbSize, &outB);
+                    MFCreateSample(&outS);
+                    outS->AddBuffer(outB);
+                }
                 MFT_OUTPUT_DATA_BUFFER db{};
                 db.pSample = outS;
                 DWORD st = 0;
                 LONGLONG seekPts = -1;
                 if (ok && SUCCEEDED(mft->ProcessOutput(0, 1, &db, &st)))
-                    outS->GetSampleTime(&seekPts);
+                {
+                    IMFSample* resSample = db.pSample ? db.pSample : outS;
+                    if (resSample)
+                        resSample->GetSampleTime(&seekPts);
+                }
                 else if (ok)
                     std::fprintf(stderr, "Seek ProcessOutput failed\n");
                 if (ok && seekPts < 9000000LL)
                     std::fprintf(stderr, "Seek PTS mismatch: got %lld\n", seekPts);
                 ok = ok && (seekPts >= 9000000LL);
-                outB->Release();
-                outS->Release();
+                if (outB)
+                    outB->Release();
+                if (outS)
+                    outS->Release();
+                if (db.pSample && db.pSample != outS)
+                    db.pSample->Release();
                 mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             }
         }
@@ -794,14 +1045,24 @@ DWORD WINAPI RunLivePipelineWorker(LPVOID param)
         {
             const char* fname = (wantSub == MFVideoFormat_NV12) ? "NV12"
                                 : (wantSub == MFVideoFormat_P010 ? "P010" : "RGB32");
-            std::printf("MF Decoder OK        : fmt=%s, %ux%u, frames=%d (%lu bytes/frame), seek+flush OK\n",
-                        fname, outW, outH, nFrames, osi.cbSize);
+            std::printf("MF Decoder OK        : %sfmt=%s, %ux%u, frames=%d (%lu bytes/frame%s), seek+flush OK\n",
+                        a->useGpu ? "GPU(D3D11) " : "",
+                        fname, outW, outH, nFrames, osi.cbSize,
+                        sawDxgiTexture ? ", IMFDXGIBuffer" : "");
             std::fflush(stdout);
         }
     }
 
     if (mft)
+    {
+        if (a->useGpu)
+            mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, 0);
         mft->Release();
+    }
+    if (dxgiMgr)
+        dxgiMgr->Release();
+    if (d3dDev)
+        d3dDev->Release();
     if (decFactory)
         decFactory->Release();
     if (inType)
@@ -846,7 +1107,7 @@ int wmain(int argc, wchar_t** argv)
             "Usage:\n"
             "  test_mf_decoder.exe --contract <CRMVideoDecoder.dll>\n"
             "  test_mf_decoder.exe <input.CRM> [--source-dll CRMMediaSource.dll] [--decoder-dll CRMVideoDecoder.dll]\n"
-            "                                  [--fmt nv12|p010|rgb32] [--frames N] [--out frame.png] [--low-stack]\n");
+            "                                  [--fmt nv12|p010|rgb32] [--frames N] [--out frame.png] [--gpu] [--low-stack]\n");
         return 2;
     }
 
@@ -875,6 +1136,10 @@ int wmain(int argc, wchar_t** argv)
                 args.targetFmt = MFVideoFormat_P010;
             else if (_wcsicmp(f, L"rgb32") == 0)
                 args.targetFmt = MFVideoFormat_RGB32;
+        }
+        else if (wcscmp(argv[i], L"--gpu") == 0)
+        {
+            args.useGpu = true;
         }
         else if (wcscmp(argv[i], L"--low-stack") == 0)
         {

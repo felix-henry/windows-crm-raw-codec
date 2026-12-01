@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "CrmFrameDecoder.h"
+#include "CrmGpuDebayer.h"
 
 #include <mfapi.h>
 #include <mferror.h>
@@ -87,13 +88,18 @@ private:
     HRESULT EnsurePoolStartedLocked();
     DWORD ComputeOutputBufferSizeLocked() const;
     void LoadTuningLocked();
+    bool IsGpuPathActiveLocked() const;
 
     mutable std::mutex mutex_;
     IMFAttributes* attrs_ = nullptr;
+    IMFAttributes* outStreamAttrs_ = nullptr;
     IMFMediaType* inputType_ = nullptr;
     IMFMediaType* outputType_ = nullptr;
     CrmFrameDecoderConfig poolCfg_{};
     CrmFrameAheadPool pool_;
+    CrmGpuDebayer gpuDebayer_;
+    bool enableGpuDebayer_ = true;
+    CrmGpuDemosaicQuality gpuQuality_ = CrmGpuDemosaicQuality::MalvarHQ;
     uint32_t workerThreads_ = 0;
     bool isDraining_ = false;
     std::atomic<ULONG> refCount_{1};

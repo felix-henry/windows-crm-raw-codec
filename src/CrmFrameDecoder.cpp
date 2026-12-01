@@ -161,6 +161,7 @@ private:
 struct ColorPipelineTables
 {
     bool initialized = false;
+    bool isLogOrHdr = false;
     float black[4]{};
     float scale[4]{};
     float matrix[3][3]{}; // camera RGB -> linear Rec.709/sRGB
@@ -300,6 +301,7 @@ void PopulateColorTables(
 
     const bool isLogOrHdr = (gammaFlags == 0x8002) ||
                             (gammaId == 0x19 || gammaId == 0x24 || gammaId == 0x26 || gammaId == 0x27);
+    tbl.isLogOrHdr = isLogOrHdr;
     BuildGammaLuts(isLogOrHdr, tbl);
     tbl.initialized = true;
 }
@@ -773,6 +775,43 @@ HRESULT CrmWorkerDecoder::DecodeFrame(
 
     if (!impl_->tables.initialized)
         PopulateColorTables(*impl_->processor, cropLeft, cropTop, impl_->cfg.gammaId, impl_->cfg.gammaFlags, impl_->tables);
+
+    if (impl_->cfg.rawOnly)
+    {
+        const auto& sizes = impl_->processor->imgdata.sizes;
+        const size_t rawCount = static_cast<size_t>(sizes.raw_width) * static_cast<size_t>(sizes.raw_height);
+        if (sizes.raw_width == 0 || sizes.raw_height == 0 || rawCount == 0)
+        {
+            impl_->processor->recycle();
+            return E_FAIL;
+        }
+        outFrame.width = outW;
+        outFrame.height = outH;
+        outFrame.format = impl_->cfg.outputFormat;
+        outFrame.rawBayer.resize(rawCount);
+        std::memcpy(
+            outFrame.rawBayer.data(),
+            impl_->processor->imgdata.rawdata.raw_image,
+            rawCount * sizeof(uint16_t));
+
+        CrmColorMetadata& cm = outFrame.colorMeta;
+        cm.valid = true;
+        cm.isLogOrHdr = impl_->tables.isLogOrHdr;
+        cm.rawWidth = sizes.raw_width;
+        cm.rawHeight = sizes.raw_height;
+        cm.cropLeft = cropLeft;
+        cm.cropTop = cropTop;
+        std::memcpy(cm.bayerQuadColor, impl_->tables.bayerQuadColor, sizeof(cm.bayerQuadColor));
+        std::memcpy(cm.black, impl_->tables.black, sizeof(cm.black));
+        std::memcpy(cm.scale, impl_->tables.scale, sizeof(cm.scale));
+        std::memcpy(cm.matrix, impl_->tables.matrix, sizeof(cm.matrix));
+
+        QueryPerformanceCounter(&t3);
+        outFrame.convertMs = ElapsedMs(t2, t3, freq);
+        outFrame.hr = S_OK;
+        impl_->processor->recycle();
+        return S_OK;
+    }
 
     ConvertRawToOutputImage(
         *impl_->processor,
