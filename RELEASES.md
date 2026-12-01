@@ -3,6 +3,15 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v0.4.1
+
+UX pre-release replacing the default Windows dialogs in `Setup.exe`, `Install.exe`, and `Uninstall.exe` with a native Windows 11 dark installer interface, context-aware maintenance actions, and per-user/all-users uninstall selection.
+
+### 🎨 Native Windows 11 Dark Setup & Smart Maintenance Mode
+- **Cohesive Native Dark Wizard (`Setup.exe` / `Install.exe` / `Uninstall.exe`):** Built natively with Win32, Direct2D, DirectWrite, and DWM (`DWMWA_USE_IMMERSIVE_DARK_MODE`) plus the live Windows OS UAC shield icon—keeping a single lightweight static EXE with no `.NET` or WebView2 dependencies and full `/quiet` CLI compatibility.
+- **Context-Aware Maintenance Mode:** When an existing installation is detected, `Setup.exe` / `Install.exe` automatically show the active install status, switch to **Repair / Update** for the already-installed scope (preserving your current Viewing-LUT setting), and add a direct **Uninstall** option inside the same window.
+- **Per-User vs. All-Users Uninstall Choice:** When both per-user and system-wide installations exist, `Uninstall.exe` (and `Setup.exe` uninstall view) let non-admin users select **Remove for me only** without requiring administrator privileges.
+
 ## v0.4.0
 
 Milestone pre-release adding Direct3D 11 hardware-accelerated HLSL compute-shader Bayer debayering (`IMFDXGIDeviceManager`) to `CRMVideoDecoder.dll`, cutting 7K color/demosaic work onto the GPU with zero-readback texture output.

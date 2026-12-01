@@ -63,7 +63,12 @@ bool IsSafeRelativePayloadPath(const std::wstring& relPath)
     return true;
 }
 
-bool ExtractEmbeddedPayload(HINSTANCE hInstance, const std::wstring& targetDir, uint64_t& outWrittenBytes, std::wstring& outErrMsg)
+bool ExtractEmbeddedPayload(
+    HINSTANCE hInstance,
+    const std::wstring& targetDir,
+    const crmsetup::ProgressReporter* progress,
+    uint64_t& outWrittenBytes,
+    std::wstring& outErrMsg)
 {
     HRSRC resInfo = FindResourceW(hInstance, MAKEINTRESOURCEW(101), RT_RCDATA);
     if (!resInfo)
@@ -180,6 +185,13 @@ bool ExtractEmbeddedPayload(HINSTANCE hInstance, const std::wstring& targetDir, 
 
         outWrittenBytes += dataSize;
         pos += dataSize;
+        if (progress && fileCount > 0)
+        {
+            const int pct = 44 + static_cast<int>(((i + 1) * 38u) / fileCount);
+            progress->Report(
+                pct,
+                std::wstring(crmsetup::L(L"Extracting ", L"Entpacke ")) + relPath + L"...");
+        }
     }
 
     return true;
@@ -190,68 +202,21 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int)
 {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    bool installAllUsers = false;
-    bool quiet = false;
-    bool currentlyElevated = false;
-    bool applyThumbLut = false;
-    int scopeExitCode = 0;
-    if (crmsetup::ResolveInstallScope(
-            hInstance, installAllUsers, quiet, currentlyElevated, scopeExitCode, &applyThumbLut) ==
-        crmsetup::ScopeResolveOutcome::Done)
-    {
-        if (quiet && scopeExitCode != 0)
-            ReportQuietError(L"Installation scope or architecture check failed.");
-        CoUninitialize();
-        return scopeExitCode;
-    }
-
-    const std::wstring adminDir = crmsetup::GetProgramFilesInstallDir();
-    const std::wstring userDir = crmsetup::GetPerUserInstallDir();
-
-    if (!crmsetup::EnsureVCRedistReady(!currentlyElevated, quiet))
-    {
-        if (quiet)
-            ReportQuietError(L"Required Microsoft Visual C++ Redistributable could not be installed.");
-        CoUninitialize();
-        return 1;
-    }
-
-    const std::wstring targetDir = installAllUsers ? adminDir : userDir;
-    const int dirRes = crmsetup::EnsureDirRecursive(targetDir);
-    if (dirRes != ERROR_SUCCESS && dirRes != ERROR_ALREADY_EXISTS && dirRes != ERROR_FILE_EXISTS)
-    {
-        const std::wstring msg = std::wstring(crmsetup::L(
-            L"Could not create installation directory:\n",
-            L"Installationsordner konnte nicht erstellt werden:\n")) +
-            targetDir + L"\n\n" + crmsetup::FormatWin32Error(static_cast<DWORD>(dirRes));
-        if (!quiet)
-            MessageBoxW(nullptr, msg.c_str(), crmsetup::kAppTitle, MB_OK | MB_ICONERROR);
-        else
-            ReportQuietError(msg);
-        CoUninitialize();
-        return 1;
-    }
-
-    crmsetup::CleanInstallDirectoryLockSafe(targetDir, crmsetup::GetExecutablePath());
-
-    uint64_t writtenBytes = 0;
-    std::wstring extractErr;
-    if (!ExtractEmbeddedPayload(hInstance, targetDir, writtenBytes, extractErr))
-    {
-        if (!quiet)
-            MessageBoxW(nullptr, extractErr.c_str(), crmsetup::kAppTitle, MB_OK | MB_ICONERROR);
-        else
-            ReportQuietError(extractErr);
-        CoUninitialize();
-        return 1;
-    }
-
-    std::wstring finalizeErr;
-    const bool done = crmsetup::FinalizeCodecInstall(
-        targetDir, installAllUsers, quiet, writtenBytes, &finalizeErr, applyThumbLut);
-    if (!done && quiet)
-        ReportQuietError(finalizeErr.empty() ? L"FinalizeCodecInstall returned false." : finalizeErr);
+    const std::wstring selfPath = crmsetup::GetExecutablePath();
+    const int exitCode = crmsetup::RunCodecSetupApp(
+        hInstance,
+        {},
+        [&](const std::wstring& targetDir,
+            const crmsetup::ProgressReporter* progress,
+            uint64_t& outWrittenBytes,
+            std::wstring& outErr) {
+            if (progress)
+                progress->Report(40, crmsetup::L(L"Cleaning target folder...", L"Zielordner wird bereinigt..."));
+            crmsetup::CleanInstallDirectoryLockSafe(targetDir, selfPath);
+            return ExtractEmbeddedPayload(hInstance, targetDir, progress, outWrittenBytes, outErr);
+        },
+        ReportQuietError);
 
     CoUninitialize();
-    return done ? 0 : 1;
+    return exitCode;
 }

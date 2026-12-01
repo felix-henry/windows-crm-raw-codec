@@ -1,9 +1,9 @@
 #pragma once
-#pragma comment(linker,"\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 #include "SetupCommon.h"
+#include "SetupUi.h"
+#include "UninstallCore.h"
 #include "../src/Version.h"
-#include <commctrl.h>
 #include <urlmon.h>
 
 namespace crmsetup
@@ -267,6 +267,24 @@ inline void CleanupShadowingUserRegistration(const std::wstring& sysDir)
     }
 }
 
+inline std::wstring BuildInstallSuccessSummary(const std::wstring& targetDir, bool applyThumbLut)
+{
+    const wchar_t* thumbNote = applyThumbLut
+        ? L(
+              L"\n\n.CRM Cinema RAW Light clips in Windows Explorer will render thumbnails with automatic Log/HDR Viewing-LUTs enabled (CLog2, CLog3, PQ & HLG).",
+              L"\n\n.CRM-Cinema-RAW-Light-Clips erhalten im Windows Explorer nun Thumbnails mit automatischem Log/HDR-Viewing-LUT (CLog2, CLog3, PQ & HLG).")
+        : L(
+              L"\n\n.CRM Cinema RAW Light clips in Windows Explorer will now display their original embedded camera previews cleanly without LUT filtering (CLog2/CLog3/PQ/HLG stay flat/authentic as shot).",
+              L"\n\n.CRM-Cinema-RAW-Light-Clips zeigen im Windows Explorer nun direkt die unveränderte Kamera-Vorschau ohne LUT-Filterung an (CLog2/CLog3/PQ/HLG bleiben originalgetreu wie aufgenommen).");
+    return std::wstring(L(
+               L"Install path:\n",
+               L"Installationspfad:\n")) +
+           targetDir + thumbNote +
+           L(
+               L"\n\nTip: If old cached icons remain visible, clear them via Windows Disk Cleanup (cleanmgr.exe -> Thumbnails).",
+               L"\n\nTipp: Falls alte gecachte Symbole sichtbar bleiben, können Sie diese über die Windows-Datenträgerbereinigung (cleanmgr.exe -> Miniaturansichten) leeren.");
+}
+
 inline bool FinalizeCodecInstall(
     const std::wstring& targetDir,
     bool isAdmin,
@@ -329,23 +347,11 @@ inline bool FinalizeCodecInstall(
 
     if (!quiet)
     {
-        const wchar_t* thumbNote = applyThumbLut
-            ? L(
-                  L"\n\n.CRM Cinema RAW Light clips in Windows Explorer will render thumbnails with automatic Log/HDR Viewing-LUTs enabled (CLog2, CLog3, PQ & HLG).",
-                  L"\n\n.CRM-Cinema-RAW-Light-Clips erhalten im Windows Explorer nun Thumbnails mit automatischem Log/HDR-Viewing-LUT (CLog2, CLog3, PQ & HLG).")
-            : L(
-                  L"\n\n.CRM Cinema RAW Light clips in Windows Explorer will now display their original embedded camera previews cleanly without LUT filtering (CLog2/CLog3/PQ/HLG stay flat/authentic as shot).",
-                  L"\n\n.CRM-Cinema-RAW-Light-Clips zeigen im Windows Explorer nun direkt die unveränderte Kamera-Vorschau ohne LUT-Filterung an (CLog2/CLog3/PQ/HLG bleiben originalgetreu wie aufgenommen).");
         const std::wstring successMsg =
             std::wstring(L(
-                L"Canon CRM Cinema RAW Light Codec has been installed successfully!\n\nInstall path:\n",
-                L"Canon CRM Cinema RAW Light Codec wurde erfolgreich installiert!\n\nInstallationspfad:\n")) +
-            targetDir + thumbNote +
-            L(
-                L"\n\nTip: If old cached icons remain visible, clear them via "
-                L"Windows Disk Cleanup (cleanmgr.exe -> Thumbnails).",
-                L"\n\nTipp: Falls alte gecachte Symbole sichtbar bleiben, können Sie diese über "
-                L"die Windows-Datenträgerbereinigung (cleanmgr.exe -> Miniaturansichten) leeren.");
+                L"Canon CRM Cinema RAW Light Codec has been installed successfully!\n\n",
+                L"Canon CRM Cinema RAW Light Codec wurde erfolgreich installiert!\n\n")) +
+            BuildInstallSuccessSummary(targetDir, applyThumbLut);
 
         MessageBoxW(nullptr, successMsg.c_str(), kAppTitle, MB_OK | MB_ICONINFORMATION);
     }
@@ -353,197 +359,331 @@ inline bool FinalizeCodecInstall(
     return true;
 }
 
-inline constexpr int kBtnScopePerUser = 101;
-inline constexpr int kBtnScopeAllUsers = 102;
-
-inline HRESULT CALLBACK InstallScopeDialogCallback(HWND hwnd, UINT msg, WPARAM, LPARAM, LONG_PTR lpRefData)
+struct InstallCliOptions
 {
-    if (msg == TDN_CREATED && lpRefData == 1)
-        SendMessageW(hwnd, TDM_SET_BUTTON_ELEVATION_REQUIRED_STATE, kBtnScopeAllUsers, TRUE);
-    return S_OK;
-}
-
-enum class InstallScopeChoice
-{
-    Cancel,
-    PerUser,
-    AllUsers
-};
-
-inline InstallScopeChoice PromptInstallScope(
-    HINSTANCE hInstance,
-    bool currentlyElevated,
-    const std::wstring& userDir,
-    const std::wstring& adminDir,
-    bool& outApplyThumbLut)
-{
-    const std::wstring title = std::wstring(kAppTitle) + L" v" + CRM_VER_STR_W + L" – Setup";
-    const std::wstring perUserText = std::wstring(L(
-        L"Install for me only (no administrator rights)\n",
-        L"Nur für mich installieren (ohne Administratorrechte)\n")) + userDir;
-    const std::wstring allUsersText = std::wstring(L(
-        L"Install for all users (administrator)\n",
-        L"Für alle Benutzer installieren (Administratorrechte)\n")) + adminDir;
-
-    TASKDIALOG_BUTTON buttons[2]{};
-    if (currentlyElevated)
-    {
-        buttons[0] = {kBtnScopeAllUsers, allUsersText.c_str()};
-        buttons[1] = {kBtnScopePerUser, perUserText.c_str()};
-    }
-    else
-    {
-        buttons[0] = {kBtnScopePerUser, perUserText.c_str()};
-        buttons[1] = {kBtnScopeAllUsers, allUsersText.c_str()};
-    }
-
-    TASKDIALOGCONFIG cfg{};
-    cfg.cbSize = sizeof(cfg);
-    cfg.hInstance = hInstance;
-    cfg.dwFlags = TDF_USE_COMMAND_LINKS | TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT;
-    cfg.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-    cfg.pszWindowTitle = title.c_str();
-    cfg.pszMainIcon = MAKEINTRESOURCEW(1);
-    cfg.pszMainInstruction = L(
-        L"Install Canon CRM Cinema RAW Light Codec",
-        L"Canon CRM Cinema RAW Light Codec installieren");
-    cfg.pszContent = L(
-        L"Renders .CRM Cinema RAW Light thumbnails in Windows Explorer without colliding with .CR3 photo codecs. "
-        L"By default, Log/HDR clips stay faithful to the original camera preview (unfiltered); use the checkbox below if you prefer automatic Viewing-LUT contrast correction in Explorer.",
-        L"Erzeugt .CRM-Cinema-RAW-Light-Thumbnails im Windows Explorer ohne Konflikt mit .CR3-Foto-Codecs. "
-        L"Standardmäßig bleibt die Original-Kamera-Vorschau bei Log/HDR unverändert; über die Option unten kann optional eine automatische Viewing-LUT-Korrektur für den Explorer aktiviert werden.");
-    cfg.pszVerificationText = L(
-        L"Apply automatic Viewing-LUT to Log/HDR Explorer thumbnails (CLog2/CLog3/PQ/HLG)",
-        L"Log/HDR auch in Explorer-Vorschaubildern automatisch per Viewing-LUT korrigieren");
-    cfg.cButtons = 2;
-    cfg.pButtons = buttons;
-    cfg.nDefaultButton = currentlyElevated ? kBtnScopeAllUsers : kBtnScopePerUser;
-    cfg.pfCallback = InstallScopeDialogCallback;
-    cfg.lpCallbackData = currentlyElevated ? 0 : 1;
-
-    int selectedButton = 0;
-    BOOL verificationChecked = outApplyThumbLut ? TRUE : FALSE;
-    const HRESULT hr = TaskDialogIndirect(&cfg, &selectedButton, nullptr, &verificationChecked);
-    outApplyThumbLut = (verificationChecked == TRUE);
-    if (FAILED(hr) || selectedButton == IDCANCEL)
-        return InstallScopeChoice::Cancel;
-    if (selectedButton == kBtnScopeAllUsers)
-        return InstallScopeChoice::AllUsers;
-    if (selectedButton == kBtnScopePerUser)
-        return InstallScopeChoice::PerUser;
-    return InstallScopeChoice::Cancel;
-}
-
-enum class ScopeResolveOutcome
-{
-    Proceed,
-    Done
-};
-
-inline ScopeResolveOutcome ResolveInstallScope(
-    HINSTANCE hInstance,
-    bool& outInstallAllUsers,
-    bool& outQuiet,
-    bool& outCurrentlyElevated,
-    int& outDoneExitCode,
-    bool* outApplyThumbLut = nullptr)
-{
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES};
-    InitCommonControlsEx(&icc);
-
     bool forceAllUsers = false;
     bool forceCurrentUser = false;
     bool applyThumbLut = false;
-    outQuiet = false;
+    bool thumbLutSpecified = false;
+    bool quiet = false;
+    bool autoStart = false;
+    bool uninstallMode = false;
+};
 
+inline InstallCliOptions ParseInstallCliOptions()
+{
+    InstallCliOptions opts;
     int argc = 0;
     if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc))
     {
         for (int i = 1; i < argc; ++i)
         {
             if (_wcsicmp(argv[i], L"--allusers") == 0 || _wcsicmp(argv[i], L"/ALLUSERS") == 0)
-                forceAllUsers = true;
+                opts.forceAllUsers = true;
             else if (_wcsicmp(argv[i], L"--currentuser") == 0 || _wcsicmp(argv[i], L"/CURRENTUSER") == 0)
-                forceCurrentUser = true;
+                opts.forceCurrentUser = true;
             else if (_wcsicmp(argv[i], L"--thumb-lut") == 0 || _wcsicmp(argv[i], L"/THUMBLUT") == 0)
-                applyThumbLut = true;
+            {
+                opts.applyThumbLut = true;
+                opts.thumbLutSpecified = true;
+            }
             else if (_wcsicmp(argv[i], L"--no-thumb-lut") == 0 || _wcsicmp(argv[i], L"/NOTHUMBLUT") == 0)
-                applyThumbLut = false;
+            {
+                opts.applyThumbLut = false;
+                opts.thumbLutSpecified = true;
+            }
             else if (_wcsicmp(argv[i], L"/SILENT") == 0 || _wcsicmp(argv[i], L"/VERYSILENT") == 0 ||
                      _wcsicmp(argv[i], L"/quiet") == 0 || _wcsicmp(argv[i], L"--quiet") == 0)
-                outQuiet = true;
+                opts.quiet = true;
+            else if (_wcsicmp(argv[i], L"--auto-install") == 0 || _wcsicmp(argv[i], L"--auto-uninstall") == 0)
+                opts.autoStart = true;
+            else if (_wcsicmp(argv[i], L"--uninstall") == 0 || _wcsicmp(argv[i], L"/UNINSTALL") == 0)
+                opts.uninstallMode = true;
         }
         LocalFree(argv);
     }
+    return opts;
+}
 
-    if (!CheckHostArchitecture(outQuiet))
+inline int RunCodecSetupApp(
+    HINSTANCE hInstance,
+    const std::function<bool(std::wstring& outError)>& precheckFn,
+    const std::function<bool(
+        const std::wstring& targetDir,
+        const ProgressReporter* progress,
+        uint64_t& outWrittenBytes,
+        std::wstring& outError)>& stageFilesFn,
+    const std::function<void(const std::wstring&)>& onQuietErrorFn = {})
+{
+    const InstallCliOptions opts = ParseInstallCliOptions();
+    if (!CheckHostArchitecture(opts.quiet))
     {
-        outDoneExitCode = 1;
-        return ScopeResolveOutcome::Done;
+        if (opts.quiet && onQuietErrorFn)
+            onQuietErrorFn(L"Host CPU architecture mismatch.");
+        return 1;
     }
 
-    outCurrentlyElevated = IsProcessElevated();
-    const std::wstring adminDir = GetProgramFilesInstallDir();
-    const std::wstring userDir = GetPerUserInstallDir();
+    const bool currentlyElevated = IsProcessElevated();
+    const InstalledScopesInfo installed = DetectInstalledScopes();
+    const std::wstring& adminDir = installed.adminDir;
+    const std::wstring& userDir = installed.userDir;
+    const std::wstring selfPath = GetExecutablePath();
 
-    auto relaunchElevated = [&](const std::wstring& params) -> ScopeResolveOutcome {
-        const std::wstring selfPath = GetExecutablePath();
+    auto relaunchElevated = [&](bool quietFlag, bool allUsersFlag, bool thumbLut, bool autoRun, bool uninstallFlag) -> int {
         if (selfPath.empty())
         {
-            outDoneExitCode = 1;
-            return ScopeResolveOutcome::Done;
+            if (quietFlag && onQuietErrorFn)
+                onQuietErrorFn(L"Could not resolve installer executable path for elevation.");
+            return 1;
         }
+        std::wstring args;
+        if (uninstallFlag)
+            args += L"--uninstall";
+        if (allUsersFlag)
+        {
+            if (!args.empty())
+                args += L" ";
+            args += L"--allusers";
+        }
+        if (quietFlag)
+        {
+            if (!args.empty())
+                args += L" ";
+            args += L"/quiet";
+        }
+        if (!uninstallFlag && thumbLut)
+        {
+            if (!args.empty())
+                args += L" ";
+            args += L"--thumb-lut";
+        }
+        if (autoRun)
+        {
+            if (!args.empty())
+                args += L" ";
+            args += uninstallFlag ? L"--auto-uninstall" : L"--auto-install";
+        }
+
         DWORD elevExit = 1;
-        const bool ok = RunShellProcessWait(selfPath, params, true, elevExit);
-        outDoneExitCode = ok ? static_cast<int>(elevExit) : 1;
-        return ScopeResolveOutcome::Done;
+        const bool ok = RunShellProcessWait(selfPath, args, true, elevExit);
+        if (!ok && quietFlag && onQuietErrorFn)
+            onQuietErrorFn(L"Administrator elevation failed or was declined.");
+        return ok ? static_cast<int>(elevExit) : 1;
     };
 
-    outInstallAllUsers = false;
-    if (forceAllUsers)
+    if (opts.quiet)
     {
-        if (!outCurrentlyElevated)
+        if (opts.uninstallMode)
         {
-            std::wstring args = L"--allusers";
-            if (outQuiet)
-                args += L" /quiet";
-            if (applyThumbLut)
-                args += L" --thumb-lut";
-            return relaunchElevated(args);
+            const bool wantAllUsers = !opts.forceCurrentUser && (opts.forceAllUsers || installed.hasSystemInstall);
+            if (wantAllUsers && !currentlyElevated)
+                return relaunchElevated(true, true, false, false, true);
+            bool ok = false;
+            std::wstring unusedTitle;
+            std::wstring unusedBody;
+            RunCodecUninstallWork(installed, wantAllUsers, selfPath, nullptr, ok, unusedTitle, unusedBody);
+            return ok ? 0 : 1;
         }
-        outInstallAllUsers = true;
-    }
-    else if (forceCurrentUser)
-    {
-        outInstallAllUsers = false;
-    }
-    else if (outQuiet)
-    {
-        outInstallAllUsers = outCurrentlyElevated;
-    }
-    else
-    {
-        const InstallScopeChoice mode = PromptInstallScope(hInstance, outCurrentlyElevated, userDir, adminDir, applyThumbLut);
-        if (mode == InstallScopeChoice::Cancel)
+
+        std::wstring precheckErr;
+        if (precheckFn && !precheckFn(precheckErr))
         {
-            outDoneExitCode = 0;
-            return ScopeResolveOutcome::Done;
+            if (onQuietErrorFn)
+                onQuietErrorFn(precheckErr);
+            return 1;
         }
-        if (mode == InstallScopeChoice::AllUsers)
+
+        const bool installAllUsers =
+            opts.forceAllUsers ? true : (opts.forceCurrentUser ? false : currentlyElevated);
+        if (installAllUsers && !currentlyElevated)
+            return relaunchElevated(true, true, opts.applyThumbLut, false, false);
+
+        if (!EnsureVCRedistReady(!currentlyElevated, true))
         {
-            if (!outCurrentlyElevated)
-            {
-                std::wstring args = L"--allusers";
-                if (applyThumbLut)
-                    args += L" --thumb-lut";
-                return relaunchElevated(args);
-            }
-            outInstallAllUsers = true;
+            if (onQuietErrorFn)
+                onQuietErrorFn(L"Required Microsoft Visual C++ Redistributable could not be installed.");
+            return 1;
+        }
+
+        const std::wstring targetDir = installAllUsers ? adminDir : userDir;
+        const int dirRes = EnsureDirRecursive(targetDir);
+        if (dirRes != ERROR_SUCCESS && dirRes != ERROR_ALREADY_EXISTS && dirRes != ERROR_FILE_EXISTS)
+        {
+            if (onQuietErrorFn)
+                onQuietErrorFn(std::wstring(L"Could not create installation directory: ") + targetDir);
+            return 1;
+        }
+
+        uint64_t writtenBytes = 0;
+        std::wstring stageErr;
+        if (!stageFilesFn(targetDir, nullptr, writtenBytes, stageErr))
+        {
+            if (onQuietErrorFn)
+                onQuietErrorFn(stageErr.empty() ? L"Staging installer files failed." : stageErr);
+            return 1;
+        }
+
+        std::wstring finalizeErr;
+        const bool done = FinalizeCodecInstall(
+            targetDir, installAllUsers, true, writtenBytes, &finalizeErr, opts.applyThumbLut);
+        if (!done && onQuietErrorFn)
+            onQuietErrorFn(finalizeErr.empty() ? L"FinalizeCodecInstall returned false." : finalizeErr);
+        return done ? 0 : 1;
+    }
+
+    if (!opts.uninstallMode)
+    {
+        std::wstring precheckErr;
+        if (precheckFn && !precheckFn(precheckErr))
+        {
+            MessageBoxW(nullptr, precheckErr.c_str(), kAppTitle, MB_OK | MB_ICONERROR);
+            return 1;
         }
     }
 
-    if (outApplyThumbLut)
-        *outApplyThumbLut = applyThumbLut;
-    return ScopeResolveOutcome::Proceed;
+    if (opts.forceAllUsers && !currentlyElevated)
+        return relaunchElevated(false, true, opts.applyThumbLut, true, opts.uninstallMode);
+
+    bool initialAllUsers = currentlyElevated;
+    if (opts.forceAllUsers)
+        initialAllUsers = true;
+    else if (opts.forceCurrentUser)
+        initialAllUsers = false;
+    else if (opts.uninstallMode)
+        initialAllUsers = installed.hasSystemInstall && (currentlyElevated || !installed.hasUserInstall);
+    else if (installed.hasSystemInstall && !installed.hasUserInstall)
+        initialAllUsers = true;
+    else if (installed.hasUserInstall && !installed.hasSystemInstall)
+        initialAllUsers = false;
+
+    const bool initialThumbLut = opts.thumbLutSpecified
+        ? opts.applyThumbLut
+        : ReadThumbnailLutSetting(
+              HKEY_CURRENT_USER,
+              ReadThumbnailLutSetting(HKEY_LOCAL_MACHINE, false));
+
+    SetupWizardParams params;
+    params.hInstance = hInstance;
+    params.currentlyElevated = currentlyElevated;
+    params.initialAllUsers = initialAllUsers;
+    params.initialThumbLut = initialThumbLut;
+    params.autoStart = opts.autoStart;
+    params.startInUninstallMode = opts.uninstallMode;
+    params.hasUserInstall = installed.hasUserInstall;
+    params.hasSystemInstall = installed.hasSystemInstall;
+    params.installedBadgeText = BuildInstalledStatusSummary(installed);
+    params.userDir = userDir;
+    params.adminDir = adminDir;
+    params.uninstallScopeSummary = BuildUninstallScopeSummary(installed, opts.forceCurrentUser);
+    params.versionStr = CRM_VER_STR_W;
+    params.archStr = kArchLabel;
+    params.installNeedsElevationFn = [&](bool chosenAllUsers) {
+        return chosenAllUsers && !currentlyElevated;
+    };
+    params.installWorkerFn = [&](bool chosenAllUsers,
+                                 bool chosenLut,
+                                 const ProgressReporter& progress,
+                                 bool& outSuccess,
+                                 std::wstring& outTitle,
+                                 std::wstring& outBody) {
+        progress.Report(
+            14,
+            L(
+                L"Checking Microsoft Visual C++ Runtime...",
+                L"Microsoft Visual C++ Runtime wird geprüft..."));
+        if (!IsVCRedistInstalled())
+        {
+            progress.Report(
+                24,
+                L(
+                    L"Downloading Microsoft Visual C++ Redistributable...",
+                    L"Microsoft Visual C++ Redistributable wird heruntergeladen..."));
+            if (!DownloadAndInstallVCRedist(!currentlyElevated))
+            {
+                outSuccess = false;
+                outTitle = L(
+                    L"Visual C++ Runtime missing",
+                    L"Visual C++ Runtime fehlt");
+                outBody = L(
+                    L"Microsoft Visual C++ 2015–2022 Redistributable could not be downloaded or installed automatically (offline or cancelled).\n\n"
+                    L"Please install VC++ Redistributable from Microsoft and run Setup again.",
+                    L"Microsoft Visual C++ 2015–2022 Redistributable konnte nicht automatisch heruntergeladen oder installiert werden (offline oder abgebrochen).\n\n"
+                    L"Bitte installieren Sie die VC++ Redistributable von Microsoft und starten Sie das Setup erneut.");
+                return;
+            }
+        }
+
+        const std::wstring targetDir = chosenAllUsers ? adminDir : userDir;
+        progress.Report(
+            36,
+            L(
+                L"Preparing installation directory...",
+                L"Installationsverzeichnis wird vorbereitet..."));
+        const int dirRes = EnsureDirRecursive(targetDir);
+        if (dirRes != ERROR_SUCCESS && dirRes != ERROR_ALREADY_EXISTS && dirRes != ERROR_FILE_EXISTS)
+        {
+            outSuccess = false;
+            outTitle = L(L"Directory error", L"Verzeichnisfehler");
+            outBody = std::wstring(L(
+                          L"Could not create installation directory:\n",
+                          L"Installationsordner konnte nicht erstellt werden:\n")) +
+                      targetDir + L"\n\n" + FormatWin32Error(static_cast<DWORD>(dirRes));
+            return;
+        }
+
+        uint64_t writtenBytes = 0;
+        std::wstring stageErr;
+        if (!stageFilesFn(targetDir, &progress, writtenBytes, stageErr))
+        {
+            outSuccess = false;
+            outTitle = L(L"Installation failed", L"Installation fehlgeschlagen");
+            outBody = stageErr.empty()
+                ? L(L"Could not copy or extract codec binaries.", L"Codec-Dateien konnten nicht kopiert oder entpackt werden.")
+                : stageErr;
+            return;
+        }
+
+        progress.Report(
+            86,
+            L(
+                L"Registering Windows Shell thumbnail handler...",
+                L"Windows-Shell-Thumbnail-Handler wird registriert..."));
+        std::wstring finalizeErr;
+        if (!FinalizeCodecInstall(targetDir, chosenAllUsers, true, writtenBytes, &finalizeErr, chosenLut))
+        {
+            outSuccess = false;
+            outTitle = L(L"Shell registration failed", L"Shell-Registrierung fehlgeschlagen");
+            outBody = finalizeErr;
+            return;
+        }
+
+        progress.Report(100, L(L"Completed", L"Abgeschlossen"));
+        outSuccess = true;
+        outTitle = L(
+            L"Canon CRM Codec installed",
+            L"Canon CRM Codec installiert");
+        outBody = BuildInstallSuccessSummary(targetDir, chosenLut);
+    };
+    params.uninstallNeedsElevationFn = [&](bool removeAllUsers) {
+        if (opts.forceCurrentUser || !removeAllUsers)
+            return false;
+        return installed.hasSystemInstall && !currentlyElevated;
+    };
+    params.uninstallWorkerFn = [&](bool removeAllUsers,
+                                   const ProgressReporter& progress,
+                                   bool& outSuccess,
+                                   std::wstring& outTitle,
+                                   std::wstring& outBody) {
+        RunCodecUninstallWork(
+            installed, removeAllUsers && !opts.forceCurrentUser, selfPath, &progress, outSuccess, outTitle, outBody);
+    };
+
+    SetupUiResult uiChoice;
+    const int exitCode = RunSetupWizardWindow(params, uiChoice);
+
+    if (uiChoice.accepted)
+        return relaunchElevated(false, uiChoice.allUsers, uiChoice.applyThumbLut, true, uiChoice.forUninstall);
+
+    return exitCode;
 }
 } // namespace crmsetup

@@ -3,6 +3,13 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
+## v0.4.1
+
+- **Windows 11 Dark Native Installer & Uninstaller UI with Smart Maintenance Mode (`tools/SetupUi.*`, `tools/InstallCore.h`, `tools/UninstallCore.h`)**:
+  - Replaced legacy `TaskDialogIndirect` and `MessageBoxW` popups across `Setup.exe`, `Install.exe`, and `Uninstall.exe` with a Per-Monitor DPI v2 aware native Win32/Direct2D (`ID2D1DCRenderTarget` + offscreen 32-bit DIB backbuffer supporting `WM_PRINTCLIENT`), DirectWrite, WIC (`CRMCodec.ico` + live OS UAC shield via `SHGetStockIconInfo(SIID_SHIELD)`), and DWM (`DWMWA_USE_IMMERSIVE_DARK_MODE` / rounded corners) UI compiled statically (`/MT`, `0 frames >= 4096 bytes`) without `.NET` or WebView2.
+  - Added **Context-Aware Maintenance Mode** in `Setup.exe` & `Install.exe`: automatically detects active per-user / system-wide installations (`DetectInstalledScopes`), preserves the current Explorer `ThumbnailMode` preference, switches the primary button label to **Repair / Update** when targeting an already installed scope, and provides an in-window **Uninstall** footer button (`--uninstall`) with live progress and completion/error pages (`cleanmgr.exe` shortcut).
+  - Extracted shared `tools/UninstallCore.h` and added a **Per-User vs. All-Users removal selector** in the uninstall view whenever both scopes exist (so non-admin users can remove their own per-user installation without UAC), alongside `--allusers`, `--currentuser`, `--thumb-lut`, `--no-thumb-lut`, `--auto-install`, `--auto-uninstall`, and `/quiet` CLI parity.
+
 ## v0.4.0
 
 - **Direct3D 11 GPU Debayer Pipeline (`IMFDXGIDeviceManager` & `cs_5_0` HLSL Compute Shaders)**:

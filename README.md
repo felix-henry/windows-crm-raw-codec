@@ -2,7 +2,7 @@
 
 Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema RAW Light)** files across **4K to 8K** (including **Canon EOS R6 Mark III**, EOS C50, R5 / R5 C / R5 Mark II, R1, R3, C80, C400, C70, C200, C300 Mark III, and C500 Mark II), powered by **LibRaw**.
 
-> **Status:** Active **`v0.4.0` pre-release** — Explorer thumbnails, `Setup.exe`, the Media Foundation demuxer/source (`CRMMediaSource.dll`), and the CPU + Direct3D 11 GPU video-decoder MFT (`CRMVideoDecoder.dll`) are tagged as a source-only pre-release under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases) (build locally via `scripts/build.ps1 -Package`); binary installers will ship with **`v1.0.0`** after Log/HDR GPU LUTs and Explorer metadata complete.
+> **Status:** Active **`v0.4.1` pre-release** — Explorer thumbnails, native Windows 11 dark `Setup.exe` (with Maintenance & Uninstall modes), the Media Foundation demuxer/source (`CRMMediaSource.dll`), and the CPU + Direct3D 11 GPU video-decoder MFT (`CRMVideoDecoder.dll`) are tagged as a source-only pre-release under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases) (build locally via `scripts/build.ps1 -Package`); binary installers will ship with **`v1.0.0`** after Log/HDR GPU LUTs and Explorer metadata complete.
 
 ---
 
