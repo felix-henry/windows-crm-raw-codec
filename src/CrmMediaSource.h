@@ -143,6 +143,7 @@ private:
     float playbackRate_ = 1.0f;
     uint64_t currentVideoFrame_ = 0;
     uint64_t currentAudioSample_ = 0;
+    uint16_t preferredAudioChannels_ = 2;
     mutable std::mutex mutex_;
     std::atomic<ULONG> refCount_{1};
 };

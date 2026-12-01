@@ -14,12 +14,16 @@
 #include <wincodec.h>
 
 #include "../../src/ComUtil.h"
+#include "../../src/CrmColorEngine.h"
 #include "../../src/Guid.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -358,8 +362,127 @@ DWORD WINAPI RunMftContractWorker(LPVOID param)
                 badSample->Release();
 
             mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+
+            // Verify dynamic BT.2020 / ST.2084 vs BT.709 signaling on P010 output for HDR PQ input
+            ccrxIn->SetUINT32(CRM_MT_GAMMA_ID, 0x26u);
+            ccrxIn->SetUINT32(CRM_MT_GAMMA_FLAGS, 2u);
+            if (SUCCEEDED(mft->SetInputType(0, ccrxIn, 0)))
+            {
+                IMFMediaType* p010Mt = nullptr;
+                if (SUCCEEDED(mft->GetOutputAvailableType(0, 1, &p010Mt)) && p010Mt)
+                {
+                    UINT32 primaries = 0, transFn = 0, yuvMat = 0;
+                    p010Mt->GetUINT32(MF_MT_VIDEO_PRIMARIES, &primaries);
+                    p010Mt->GetUINT32(MF_MT_TRANSFER_FUNCTION, &transFn);
+                    p010Mt->GetUINT32(MF_MT_YUV_MATRIX, &yuvMat);
+
+                    const DWORD regMode = ReadCrmCodecTuningDword(L"LogLutMode", 0u);
+                    if (regMode == 0u)
+                    {
+                        if (primaries != MFVideoPrimaries_BT2020 ||
+                            transFn != MFVideoTransFunc_2084 ||
+                            yuvMat != MFVideoTransferMatrix_BT2020_10)
+                        {
+                            std::fprintf(stderr, "Expected BT.2020/2084 P010 signaling for HDR PQ Authentic mode\n");
+                            ++a->failures;
+                        }
+                    }
+                    else if (primaries == 0 || transFn == 0 || yuvMat == 0)
+                    {
+                        std::fprintf(stderr, "Missing color signaling attributes on P010 output\n");
+                        ++a->failures;
+                    }
+                    p010Mt->Release();
+                }
+            }
         }
         ccrxIn->Release();
+    }
+
+    // Color Engine & .cube 3D-LUT verification on heap (< 4 KB stack)
+    {
+        wchar_t tmpDir[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, tmpDir);
+        const std::wstring cubePath = std::wstring(tmpDir) + L"crm_contract_swap_" + std::to_wstring(GetCurrentProcessId()) + L".cube";
+        {
+            std::ofstream out(cubePath.c_str(), std::ios::binary);
+            out << "# Synthetic test LUT\nTITLE \"UnitSwap\"\nLUT_3D_SIZE 4\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n";
+            for (int b = 0; b < 4; ++b)
+            {
+                for (int g = 0; g < 4; ++g)
+                {
+                    for (int r = 0; r < 4; ++r)
+                        out << (g / 3.0f) << ' ' << (b / 3.0f) << ' ' << (r / 3.0f) << '\n';
+                }
+            }
+        }
+        auto cube = std::make_unique<CrmCubeLut>();
+        std::wstring err;
+        if (!LoadCubeLutFromFile(cubePath, *cube, err) || !cube->IsValid() ||
+            cube->size != 4u || cube->title != "UnitSwap")
+        {
+            std::fprintf(stderr, "Failed loading valid synthetic .cube LUT\n");
+            ++a->failures;
+        }
+        else
+        {
+            float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+            SampleCubeLutTrilinear(*cube, 0.2f, 0.5f, 0.8f, sr, sg, sb);
+            if (std::fabs(sr - 0.5f) > 0.01f || std::fabs(sg - 0.8f) > 0.01f || std::fabs(sb - 0.2f) > 0.01f)
+            {
+                std::fprintf(stderr, "Trilinear .cube sample mismatch: got (%.3f, %.3f, %.3f)\n", sr, sg, sb);
+                ++a->failures;
+            }
+        }
+        DeleteFileW(cubePath.c_str());
+
+        const std::wstring badCubePath = std::wstring(tmpDir) + L"crm_contract_bad1d_" + std::to_wstring(GetCurrentProcessId()) + L".cube";
+        {
+            std::ofstream out(badCubePath.c_str(), std::ios::binary);
+            out << "LUT_1D_SIZE 16\n";
+        }
+        if (LoadCubeLutFromFile(badCubePath, *cube, err))
+        {
+            std::fprintf(stderr, "Malformed 1D .cube LUT unexpectedly succeeded\n");
+            ++a->failures;
+        }
+        DeleteFileW(badCubePath.c_str());
+
+        const auto pPqAuth = ResolveColorPolicy(0x26u, 2u, CrmLogLutMode::Authentic, false, false);
+        const auto pPqCube = ResolveColorPolicy(0x26u, 2u, CrmLogLutMode::CustomCube, true, false);
+        const auto pLogRec = ResolveColorPolicy(0x19u, 0x8002u, CrmLogLutMode::AutoRec709, false, false);
+        const auto pLogFallback = ResolveColorPolicy(0x19u, 0x8002u, CrmLogLutMode::CustomCube, false, false);
+        if (pPqAuth.encodeCurve != CrmTransferCurve::HdrPq ||
+            pPqAuth.signaling.primaries != MFVideoPrimaries_BT2020 ||
+            pPqAuth.signaling.transferFunction != MFVideoTransFunc_2084 ||
+            pPqAuth.signaling.yuvMatrix != MFVideoTransferMatrix_BT2020_10 ||
+            !pPqCube.applyCubeLut ||
+            pPqCube.encodeCurve != CrmTransferCurve::HdrPq ||
+            pPqCube.signaling.primaries != MFVideoPrimaries_BT709 ||
+            pLogRec.encodeCurve != CrmTransferCurve::Srgb ||
+            pLogFallback.effectiveMode != CrmLogLutMode::AutoRec709)
+        {
+            std::fprintf(stderr, "ResolveColorPolicy matrix verification failed\n");
+            ++a->failures;
+        }
+
+        const CrmTransferCurve curves[] = {
+            CrmTransferCurve::Srgb,
+            CrmTransferCurve::CLog2,
+            CrmTransferCurve::CLog3,
+            CrmTransferCurve::HdrPq,
+            CrmTransferCurve::HdrHlg};
+        for (CrmTransferCurve c : curves)
+        {
+            const float v0 = EncodeLinearComponent(0.0f, c, 2.0f, 0.14f);
+            const float v1 = EncodeLinearComponent(0.18f, c, 2.0f, 0.14f);
+            const float v2 = EncodeLinearComponent(0.95f, c, 2.0f, 0.14f);
+            if (!(v0 >= 0.0f && v0 <= v1 && v1 <= v2 && v2 <= 1.0f))
+            {
+                std::fprintf(stderr, "EncodeLinearComponent monotonicity/bounds failed for curve %u\n", static_cast<unsigned>(c));
+                ++a->failures;
+            }
+        }
     }
 
     return (a->failures == 0) ? 0 : 1;

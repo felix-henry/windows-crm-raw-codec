@@ -15,6 +15,7 @@ struct SetupUiResult
     bool accepted = false;
     bool allUsers = false;
     bool applyThumbLut = false;
+    bool applyVideoLut = false;
     bool forUninstall = false;
 };
 
@@ -32,6 +33,7 @@ struct SetupWizardParams
     bool currentlyElevated = false;
     bool initialAllUsers = false;
     bool initialThumbLut = false;
+    bool initialVideoLut = false;
     bool autoStart = false;
     bool startInUninstallMode = false;
 
@@ -49,6 +51,7 @@ struct SetupWizardParams
     std::function<void(
         bool allUsers,
         bool applyThumbLut,
+        bool applyVideoLut,
         const ProgressReporter& progress,
         bool& outSuccess,
         std::wstring& outSummaryTitle,

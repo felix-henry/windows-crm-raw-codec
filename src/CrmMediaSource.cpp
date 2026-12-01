@@ -1,4 +1,5 @@
 #include "CrmMediaSource.h"
+#include "CrmColorEngine.h"
 #include "Guid.h"
 #include "MfByteStreamWrapper.h"
 
@@ -52,6 +53,31 @@ HRESULT BuildVideoStreamDescriptor(const CrmContainerInfo& info, IMFStreamDescri
         hr = mt->SetUINT32(CRM_MT_GAMMA_ID, info.gamma.customGammaId);
     if (SUCCEEDED(hr))
         hr = mt->SetUINT32(CRM_MT_GAMMA_FLAGS, info.gamma.customGammaFlags);
+    if (SUCCEEDED(hr))
+    {
+        const DWORD rawMode = ReadCrmCodecTuningDword(L"LogLutMode", 0u);
+        const auto reqMode = (rawMode <= 2u)
+                                 ? static_cast<CrmLogLutMode>(rawMode)
+                                 : CrmLogLutMode::Authentic;
+        bool hasValidCube = false;
+        if (reqMode == CrmLogLutMode::CustomCube)
+        {
+            const std::wstring cubePath = ReadCrmCodecTuningString(L"CustomCubeLutPath");
+            if (!cubePath.empty())
+            {
+                auto cube = std::make_unique<CrmCubeLut>();
+                std::wstring cubeErr;
+                hasValidCube = LoadCubeLutFromFile(cubePath, *cube, cubeErr);
+            }
+        }
+        const CrmResolvedColorPolicy pol = ResolveColorPolicy(
+            info.gamma.customGammaId,
+            info.gamma.customGammaFlags,
+            reqMode,
+            hasValidCube,
+            false);
+        ApplyColorSignalingToMediaType(mt, pol.signaling, true);
+    }
     if (SUCCEEDED(hr) && !v.singleFrameTemplate.empty())
     {
         hr = mt->SetBlob(
@@ -454,7 +480,10 @@ HRESULT CrmMediaSource::Initialize()
     }
     streams_.push_back(videoStream);
 
-    const CrmAudioOutputSpec audioSpec = demuxer_->BuildAudioOutputSpec(2);
+    const DWORD chMode = ReadCrmCodecTuningDword(L"AudioChannelMode", 2u);
+    preferredAudioChannels_ = (chMode == 4u) ? 4u : 2u;
+
+    const CrmAudioOutputSpec audioSpec = demuxer_->BuildAudioOutputSpec(preferredAudioChannels_);
     if (audioSpec.valid)
     {
         IMFStreamDescriptor* audioDesc = nullptr;
@@ -611,7 +640,7 @@ HRESULT STDMETHODCALLTYPE CrmMediaSource::Start(
 
     if (hasSeekPos)
     {
-        const auto audioSpec = demuxer_->BuildAudioOutputSpec(2);
+        const auto audioSpec = demuxer_->BuildAudioOutputSpec(preferredAudioChannels_);
         const CrmSeekResult sr = demuxer_->Seek100ns(pvarStartPosition->hVal.QuadPart, &audioSpec);
         currentVideoFrame_ = sr.videoFrameIndex;
         currentAudioSample_ = sr.audioSampleIndex;

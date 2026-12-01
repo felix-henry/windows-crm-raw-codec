@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CRMCodec VERSION 0.4.2 LANGUAGES CXX RC)
+project(CRMCodec VERSION 0.5.0 LANGUAGES CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "CRMCodec only supports Windows.")
@@ -196,12 +196,16 @@ add_executable(crm_probe
     tools/Tools.rc
     src/CrmProbe.cpp
     src/CrmProbe.h
+    src/CrmColorEngine.cpp
+    src/CrmColorEngine.h
     src/CrmDemuxer.cpp
     src/CrmDemuxer.h
     src/CrmFrameDecoder.cpp
     src/CrmFrameDecoder.h
     src/CrmGpuDebayer.cpp
     src/CrmGpuDebayer.h
+    src/CrmColorEngine.cpp
+    src/CrmColorEngine.h
     src/CrmIsoBmff.h
     src/StreamDatastream.cpp
     src/StreamDatastream.h
@@ -244,6 +248,7 @@ target_link_libraries(crm_probe PRIVATE
     delayimp
     windowscodecs
     ole32
+    advapi32
     shlwapi
     psapi
     d3d11
@@ -314,6 +319,8 @@ add_library(CRMMediaSource SHARED
     src/CrmMediaSourceDll.cpp
     src/CrmMediaSource.cpp
     src/CrmMediaSource.h
+    src/CrmColorEngine.cpp
+    src/CrmColorEngine.h
     src/CrmDemuxer.cpp
     src/CrmDemuxer.h
     src/CrmIsoBmff.h
@@ -407,6 +414,7 @@ target_link_libraries(test_mf_source PRIVATE
     mfuuid
     mf
     ole32
+    advapi32
     shlwapi
 )
 
@@ -421,6 +429,8 @@ add_library(CRMVideoDecoder SHARED
     src/CrmFrameDecoder.h
     src/CrmGpuDebayer.cpp
     src/CrmGpuDebayer.h
+    src/CrmColorEngine.cpp
+    src/CrmColorEngine.h
     src/CrmIsoBmff.h
     src/DllLoadUtil.h
     src/VideoDecoderRegistry.cpp
@@ -481,6 +491,8 @@ target_link_options(CRMVideoDecoder PRIVATE
 add_executable(test_mf_decoder
     tests/cpp/test_mf_decoder.cpp
     tools/Tools.rc
+    src/CrmColorEngine.cpp
+    src/CrmColorEngine.h
     src/ComUtil.h
     src/Guid.h
     src/Version.h
@@ -523,6 +535,7 @@ target_link_libraries(test_mf_decoder PRIVATE
     d3d11
     dxgi
     ole32
+    advapi32
     shlwapi
 )
 

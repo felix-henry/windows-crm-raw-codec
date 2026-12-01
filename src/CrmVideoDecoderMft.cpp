@@ -17,21 +17,6 @@ CrmProxyScale MapDwordToProxyScale(DWORD val)
     return CrmProxyScale::Half;
 }
 
-DWORD ReadTuningDword(const wchar_t* valueName, DWORD defaultVal)
-{
-    for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE})
-    {
-        DWORD data = 0;
-        DWORD sz = sizeof(data);
-        if (RegGetValueW(
-                root, L"SOFTWARE\\CRMCodec", valueName, RRF_RT_REG_DWORD, nullptr, &data, &sz) == ERROR_SUCCESS)
-        {
-            return data;
-        }
-    }
-    return defaultVal;
-}
-
 bool TrySubtypeToOutputFormat(const GUID& subType, CrmOutputPixelFormat& outFmt)
 {
     if (subType == MFVideoFormat_NV12)
@@ -302,11 +287,16 @@ HRESULT CrmVideoDecoderMft::BuildOutputMediaType(UINT32 index, IMFMediaType** pp
         hr = MFSetAttributeRatio(mt, MF_MT_FRAME_RATE, fpsNum, fpsDen);
     }
 
-    if (SUCCEEDED(hr) && fmt != CrmOutputPixelFormat::RGB32)
+    if (SUCCEEDED(hr))
     {
-        mt->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
-        mt->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
-        mt->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
+        const bool hasValidCube = (poolCfg_.customCubeLut && poolCfg_.customCubeLut->IsValid());
+        const CrmResolvedColorPolicy pol = ResolveColorPolicy(
+            poolCfg_.gammaId,
+            poolCfg_.gammaFlags,
+            poolCfg_.logLutMode,
+            hasValidCube,
+            fmt == CrmOutputPixelFormat::RGB32);
+        ApplyColorSignalingToMediaType(mt, pol.signaling, fmt != CrmOutputPixelFormat::RGB32);
     }
 
     if (SUCCEEDED(hr))
@@ -340,13 +330,31 @@ bool CrmVideoDecoderMft::IsGpuPathActiveLocked() const
 void CrmVideoDecoderMft::LoadTuningLocked()
 {
     // PlaybackQuality: 0=Full, 1=Half (default real-time CPU proxy), 2=Quarter
-    const DWORD q = ReadTuningDword(L"PlaybackQuality", 1u);
+    const DWORD q = ReadCrmCodecTuningDword(L"PlaybackQuality", 1u);
     poolCfg_.proxyScale = MapDwordToProxyScale(q);
-    workerThreads_ = ReadTuningDword(L"DecoderThreads", 0u);
-    enableGpuDebayer_ = (ReadTuningDword(L"EnableGpuDebayer", 1u) != 0);
-    gpuQuality_ = (ReadTuningDword(L"GpuDemosaicQuality", 1u) != 0)
+    workerThreads_ = ReadCrmCodecTuningDword(L"DecoderThreads", 0u);
+    enableGpuDebayer_ = (ReadCrmCodecTuningDword(L"EnableGpuDebayer", 1u) != 0);
+    gpuQuality_ = (ReadCrmCodecTuningDword(L"GpuDemosaicQuality", 1u) != 0)
                       ? CrmGpuDemosaicQuality::MalvarHQ
                       : CrmGpuDemosaicQuality::Bilinear;
+
+    const DWORD rawLutMode = ReadCrmCodecTuningDword(L"LogLutMode", 0u);
+    poolCfg_.logLutMode = (rawLutMode <= 2u)
+                              ? static_cast<CrmLogLutMode>(rawLutMode)
+                              : CrmLogLutMode::Authentic;
+    poolCfg_.customCubeLut.reset();
+    if (poolCfg_.logLutMode == CrmLogLutMode::CustomCube)
+    {
+        const std::wstring cubePath = ReadCrmCodecTuningString(L"CustomCubeLutPath");
+        if (!cubePath.empty())
+        {
+            auto cube = std::make_shared<CrmCubeLut>();
+            std::wstring cubeErr;
+            if (LoadCubeLutFromFile(cubePath, *cube, cubeErr))
+                poolCfg_.customCubeLut = std::move(cube);
+        }
+    }
+
     poolCfg_.rawOnly = IsGpuPathActiveLocked();
 }
 

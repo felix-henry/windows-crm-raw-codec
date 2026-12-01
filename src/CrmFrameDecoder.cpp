@@ -162,9 +162,11 @@ struct ColorPipelineTables
 {
     bool initialized = false;
     bool isLogOrHdr = false;
+    CrmResolvedColorPolicy policy{};
+    std::shared_ptr<const CrmCubeLut> customCubeLut;
     float black[4]{};
     float scale[4]{};
-    float matrix[3][3]{}; // camera RGB -> linear Rec.709/sRGB
+    float matrix[3][3]{}; // camera RGB -> linear working gamut (Rec.709 or Rec.2020)
     uint8_t bayerQuadColor[4]{}; // colors for (0,0),(0,1),(1,0),(1,1) relative to active top/left margin: 0=R,1=G,2=B
     std::vector<uint8_t> gammaLut8;   // 4096 entries -> [0..255]
     std::vector<uint16_t> gammaLut10; // 4096 entries -> [0..1023]
@@ -172,23 +174,16 @@ struct ColorPipelineTables
 
 constexpr size_t kGammaLutSize = 4096;
 
-void BuildGammaLuts(bool isLogOrHdr, ColorPipelineTables& tbl)
+void BuildGammaLuts(const CrmResolvedColorPolicy& pol, ColorPipelineTables& tbl)
 {
     tbl.gammaLut8.resize(kGammaLutSize);
     tbl.gammaLut10.resize(kGammaLutSize);
-    const double exposureBoost = isLogOrHdr ? 1.35 : 1.15;
     for (size_t i = 0; i < kGammaLutSize; ++i)
     {
-        double lin = static_cast<double>(i) / static_cast<double>(kGammaLutSize - 1);
-        lin *= exposureBoost;
-        // Soft highlight shoulder to retain rolloff on RAW highlights
-        lin = lin / (1.0 + 0.14 * lin);
-        const double clamped = (std::min)(1.0, (std::max)(0.0, lin));
-        const double srgb = (clamped <= 0.0031308)
-                                ? (12.92 * clamped)
-                                : (1.055 * std::pow(clamped, 1.0 / 2.4) - 0.055);
-        tbl.gammaLut8[i] = static_cast<uint8_t>((std::min)(255L, (std::max)(0L, std::lround(srgb * 255.0))));
-        tbl.gammaLut10[i] = static_cast<uint16_t>((std::min)(1023L, (std::max)(0L, std::lround(srgb * 1023.0))));
+        const float lin = static_cast<float>(i) / static_cast<float>(kGammaLutSize - 1);
+        const float encoded = EncodeLinearComponent(lin, pol.encodeCurve, pol.exposureBoost, pol.shoulderFactor);
+        tbl.gammaLut8[i] = static_cast<uint8_t>((std::min)(255L, (std::max)(0L, std::lround(encoded * 255.0f))));
+        tbl.gammaLut10[i] = static_cast<uint16_t>((std::min)(1023L, (std::max)(0L, std::lround(encoded * 1023.0f))));
     }
 }
 
@@ -216,8 +211,7 @@ void PopulateColorTables(
     LibRaw& processor,
     uint32_t cropLeft,
     uint32_t cropTop,
-    uint32_t gammaId,
-    uint32_t gammaFlags,
+    const CrmFrameDecoderConfig& cfg,
     ColorPipelineTables& tbl)
 {
     const auto& sizes = processor.imgdata.sizes;
@@ -299,11 +293,46 @@ void PopulateColorTables(
         tbl.matrix[0][0] = tbl.matrix[1][1] = tbl.matrix[2][2] = 1.0f;
     }
 
-    const bool isLogOrHdr = (gammaFlags == 0x8002) ||
-                            (gammaId == 0x19 || gammaId == 0x24 || gammaId == 0x26 || gammaId == 0x27);
-    tbl.isLogOrHdr = isLogOrHdr;
-    BuildGammaLuts(isLogOrHdr, tbl);
+    const bool hasValidCube = (cfg.customCubeLut && cfg.customCubeLut->IsValid());
+    tbl.policy = ResolveColorPolicy(
+        cfg.gammaId,
+        cfg.gammaFlags,
+        cfg.logLutMode,
+        hasValidCube,
+        cfg.outputFormat == CrmOutputPixelFormat::RGB32);
+    tbl.isLogOrHdr = tbl.policy.isLogOrHdr;
+    tbl.customCubeLut = tbl.policy.applyCubeLut ? cfg.customCubeLut : nullptr;
+
+    if (tbl.policy.signaling.useBt2020Gamut)
+    {
+        float mat2020[3][3]{};
+        MultiplyMatrix3x3Rec709ToRec2020(tbl.matrix, mat2020);
+        std::memcpy(tbl.matrix, mat2020, sizeof(tbl.matrix));
+    }
+
+    BuildGammaLuts(tbl.policy, tbl);
     tbl.initialized = true;
+}
+
+inline void CameraRgbToEncodedNorm(
+    float rCam,
+    float gCam,
+    float bCam,
+    const ColorPipelineTables& tbl,
+    float& outR,
+    float& outG,
+    float& outB)
+{
+    const float rLin = tbl.matrix[0][0] * rCam + tbl.matrix[0][1] * gCam + tbl.matrix[0][2] * bCam;
+    const float gLin = tbl.matrix[1][0] * rCam + tbl.matrix[1][1] * gCam + tbl.matrix[1][2] * bCam;
+    const float bLin = tbl.matrix[2][0] * rCam + tbl.matrix[2][1] * gCam + tbl.matrix[2][2] * bCam;
+
+    outR = EncodeLinearComponent(rLin, tbl.policy.encodeCurve, tbl.policy.exposureBoost, tbl.policy.shoulderFactor);
+    outG = EncodeLinearComponent(gLin, tbl.policy.encodeCurve, tbl.policy.exposureBoost, tbl.policy.shoulderFactor);
+    outB = EncodeLinearComponent(bLin, tbl.policy.encodeCurve, tbl.policy.exposureBoost, tbl.policy.shoulderFactor);
+
+    if (tbl.customCubeLut)
+        SampleCubeLutTrilinear(*tbl.customCubeLut, outR, outG, outB, outR, outG, outB);
 }
 
 inline uint8_t FloatToSrgb8(float lin, const uint8_t* lut)
@@ -329,12 +358,22 @@ inline void CameraRgbToDisplayRgb8(
     uint8_t& outG,
     uint8_t& outB)
 {
-    const float rLin = tbl.matrix[0][0] * rCam + tbl.matrix[0][1] * gCam + tbl.matrix[0][2] * bCam;
-    const float gLin = tbl.matrix[1][0] * rCam + tbl.matrix[1][1] * gCam + tbl.matrix[1][2] * bCam;
-    const float bLin = tbl.matrix[2][0] * rCam + tbl.matrix[2][1] * gCam + tbl.matrix[2][2] * bCam;
-    outR = FloatToSrgb8(rLin, tbl.gammaLut8.data());
-    outG = FloatToSrgb8(gLin, tbl.gammaLut8.data());
-    outB = FloatToSrgb8(bLin, tbl.gammaLut8.data());
+    if (!tbl.customCubeLut && tbl.policy.encodeCurve == CrmTransferCurve::Srgb)
+    {
+        const float rLin = tbl.matrix[0][0] * rCam + tbl.matrix[0][1] * gCam + tbl.matrix[0][2] * bCam;
+        const float gLin = tbl.matrix[1][0] * rCam + tbl.matrix[1][1] * gCam + tbl.matrix[1][2] * bCam;
+        const float bLin = tbl.matrix[2][0] * rCam + tbl.matrix[2][1] * gCam + tbl.matrix[2][2] * bCam;
+        outR = FloatToSrgb8(rLin, tbl.gammaLut8.data());
+        outG = FloatToSrgb8(gLin, tbl.gammaLut8.data());
+        outB = FloatToSrgb8(bLin, tbl.gammaLut8.data());
+        return;
+    }
+
+    float rf = 0.0f, gf = 0.0f, bf = 0.0f;
+    CameraRgbToEncodedNorm(rCam, gCam, bCam, tbl, rf, gf, bf);
+    outR = static_cast<uint8_t>((std::min)(255L, (std::max)(0L, std::lround(rf * 255.0f))));
+    outG = static_cast<uint8_t>((std::min)(255L, (std::max)(0L, std::lround(gf * 255.0f))));
+    outB = static_cast<uint8_t>((std::min)(255L, (std::max)(0L, std::lround(bf * 255.0f))));
 }
 
 inline void CameraRgbToDisplayRgb10(
@@ -346,12 +385,22 @@ inline void CameraRgbToDisplayRgb10(
     uint16_t& outG,
     uint16_t& outB)
 {
-    const float rLin = tbl.matrix[0][0] * rCam + tbl.matrix[0][1] * gCam + tbl.matrix[0][2] * bCam;
-    const float gLin = tbl.matrix[1][0] * rCam + tbl.matrix[1][1] * gCam + tbl.matrix[1][2] * bCam;
-    const float bLin = tbl.matrix[2][0] * rCam + tbl.matrix[2][1] * gCam + tbl.matrix[2][2] * bCam;
-    outR = FloatToSrgb10(rLin, tbl.gammaLut10.data());
-    outG = FloatToSrgb10(gLin, tbl.gammaLut10.data());
-    outB = FloatToSrgb10(bLin, tbl.gammaLut10.data());
+    if (!tbl.customCubeLut && tbl.policy.encodeCurve == CrmTransferCurve::Srgb)
+    {
+        const float rLin = tbl.matrix[0][0] * rCam + tbl.matrix[0][1] * gCam + tbl.matrix[0][2] * bCam;
+        const float gLin = tbl.matrix[1][0] * rCam + tbl.matrix[1][1] * gCam + tbl.matrix[1][2] * bCam;
+        const float bLin = tbl.matrix[2][0] * rCam + tbl.matrix[2][1] * gCam + tbl.matrix[2][2] * bCam;
+        outR = FloatToSrgb10(rLin, tbl.gammaLut10.data());
+        outG = FloatToSrgb10(gLin, tbl.gammaLut10.data());
+        outB = FloatToSrgb10(bLin, tbl.gammaLut10.data());
+        return;
+    }
+
+    float rf = 0.0f, gf = 0.0f, bf = 0.0f;
+    CameraRgbToEncodedNorm(rCam, gCam, bCam, tbl, rf, gf, bf);
+    outR = static_cast<uint16_t>((std::min)(1023L, (std::max)(0L, std::lround(rf * 1023.0f))));
+    outG = static_cast<uint16_t>((std::min)(1023L, (std::max)(0L, std::lround(gf * 1023.0f))));
+    outB = static_cast<uint16_t>((std::min)(1023L, (std::max)(0L, std::lround(bf * 1023.0f))));
 }
 
 inline void SampleHalfQuadCamRgb(
@@ -543,6 +592,7 @@ __declspec(noinline) void ConvertRawToOutputImage(
 
     if (fmt == CrmOutputPixelFormat::NV12)
     {
+        const bool useBt2020Yuv = (tbl.policy.signaling.yuvMatrix == MFVideoTransferMatrix_BT2020_10);
         outFrame.stride = outW;
         const size_t yBytes = static_cast<size_t>(outW) * outH;
         const size_t uvBytes = static_cast<size_t>(outW) * (outH / 2u);
@@ -550,6 +600,12 @@ __declspec(noinline) void ConvertRawToOutputImage(
         uint8_t* yPlane = outFrame.data.data();
         uint8_t* uvPlane = yPlane + yBytes;
         const int halfH = static_cast<int>(outH / 2u);
+
+        auto rgbToY8 = [useBt2020Yuv](uint8_t r, uint8_t g, uint8_t b) -> uint8_t {
+            if (useBt2020Yuv)
+                return static_cast<uint8_t>(16 + ((57 * r + 148 * g + 13 * b + 128) >> 8));
+            return static_cast<uint8_t>(16 + ((47 * r + 157 * g + 16 * b + 128) >> 8));
+        };
 
 #ifdef _OPENMP
 #pragma omp parallel for if (allowOpenMp) schedule(static)
@@ -577,16 +633,20 @@ __declspec(noinline) void ConvertRawToOutputImage(
                 sampleCamRgb(x1, y1, rC, gC, bC);
                 CameraRgbToDisplayRgb8(rC, gC, bC, tbl, r11, g11, b11);
 
-                yRow0[x0] = static_cast<uint8_t>(16 + ((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8));
-                yRow0[x1] = static_cast<uint8_t>(16 + ((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8));
-                yRow1[x0] = static_cast<uint8_t>(16 + ((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8));
-                yRow1[x1] = static_cast<uint8_t>(16 + ((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8));
+                yRow0[x0] = rgbToY8(r00, g00, b00);
+                yRow0[x1] = rgbToY8(r01, g01, b01);
+                yRow1[x0] = rgbToY8(r10, g10, b10);
+                yRow1[x1] = rgbToY8(r11, g11, b11);
 
                 const int rAvg = (r00 + r01 + r10 + r11 + 2) >> 2;
                 const int gAvg = (g00 + g01 + g10 + g11 + 2) >> 2;
                 const int bAvg = (b00 + b01 + b10 + b11 + 2) >> 2;
-                const int u = 128 + ((-26 * rAvg - 87 * gAvg + 112 * bAvg + 128) >> 8);
-                const int v = 128 + ((112 * rAvg - 102 * gAvg - 10 * bAvg + 128) >> 8);
+                const int u = useBt2020Yuv
+                    ? (128 + ((-31 * rAvg - 81 * gAvg + 112 * bAvg + 128) >> 8))
+                    : (128 + ((-26 * rAvg - 87 * gAvg + 112 * bAvg + 128) >> 8));
+                const int v = useBt2020Yuv
+                    ? (128 + ((112 * rAvg - 103 * gAvg - 9 * bAvg + 128) >> 8))
+                    : (128 + ((112 * rAvg - 102 * gAvg - 10 * bAvg + 128) >> 8));
                 uvRow[x0] = static_cast<uint8_t>((std::min)(240, (std::max)(16, u)));
                 uvRow[x1] = static_cast<uint8_t>((std::min)(240, (std::max)(16, v)));
             }
@@ -596,6 +656,7 @@ __declspec(noinline) void ConvertRawToOutputImage(
     }
 
     // P010: 10-bit 4:2:0 MSB-aligned (val10 << 6)
+    const bool useBt2020Yuv = (tbl.policy.signaling.yuvMatrix == MFVideoTransferMatrix_BT2020_10);
     outFrame.stride = outW * 2u;
     const size_t yBytes = static_cast<size_t>(outFrame.stride) * outH;
     const size_t uvBytes = static_cast<size_t>(outFrame.stride) * (outH / 2u);
@@ -603,6 +664,13 @@ __declspec(noinline) void ConvertRawToOutputImage(
     auto* yPlane = reinterpret_cast<uint16_t*>(outFrame.data.data());
     auto* uvPlane = reinterpret_cast<uint16_t*>(outFrame.data.data() + yBytes);
     const int halfH = static_cast<int>(outH / 2u);
+
+    auto rgbToY10 = [useBt2020Yuv](uint16_t r, uint16_t g, uint16_t b) -> uint16_t {
+        const int yVal = useBt2020Yuv
+            ? (64 + ((230 * r + 594 * g + 52 * b + 512) >> 10))
+            : (64 + ((186 * r + 627 * g + 63 * b + 512) >> 10));
+        return static_cast<uint16_t>((std::min)(940, (std::max)(64, yVal)) << 6);
+    };
 
 #ifdef _OPENMP
 #pragma omp parallel for if (allowOpenMp) schedule(static)
@@ -630,10 +698,6 @@ __declspec(noinline) void ConvertRawToOutputImage(
             sampleCamRgb(x1, y1, rC, gC, bC);
             CameraRgbToDisplayRgb10(rC, gC, bC, tbl, r11, g11, b11);
 
-            auto rgbToY10 = [](uint16_t r, uint16_t g, uint16_t b) -> uint16_t {
-                const int yVal = 64 + ((186 * r + 627 * g + 63 * b + 512) >> 10);
-                return static_cast<uint16_t>((std::min)(940, (std::max)(64, yVal)) << 6);
-            };
             yRow0[x0] = rgbToY10(r00, g00, b00);
             yRow0[x1] = rgbToY10(r01, g01, b01);
             yRow1[x0] = rgbToY10(r10, g10, b10);
@@ -642,8 +706,12 @@ __declspec(noinline) void ConvertRawToOutputImage(
             const int rAvg = (r00 + r01 + r10 + r11 + 2) >> 2;
             const int gAvg = (g00 + g01 + g10 + g11 + 2) >> 2;
             const int bAvg = (b00 + b01 + b10 + b11 + 2) >> 2;
-            const int u10 = 512 + ((-103 * rAvg - 346 * gAvg + 449 * bAvg + 512) >> 10);
-            const int v10 = 512 + ((449 * rAvg - 408 * gAvg - 41 * bAvg + 512) >> 10);
+            const int u10 = useBt2020Yuv
+                ? (512 + ((-125 * rAvg - 321 * gAvg + 446 * bAvg + 512) >> 10))
+                : (512 + ((-103 * rAvg - 346 * gAvg + 449 * bAvg + 512) >> 10));
+            const int v10 = useBt2020Yuv
+                ? (512 + ((446 * rAvg - 410 * gAvg - 36 * bAvg + 512) >> 10))
+                : (512 + ((449 * rAvg - 408 * gAvg - 41 * bAvg + 512) >> 10));
             uvRow[x0] = static_cast<uint16_t>((std::min)(960, (std::max)(64, u10)) << 6);
             uvRow[x1] = static_cast<uint16_t>((std::min)(960, (std::max)(64, v10)) << 6);
         }
@@ -774,7 +842,7 @@ HRESULT CrmWorkerDecoder::DecodeFrame(
     ComputeSafeActiveCrop(*impl_->processor, outW * div, outH * div, cropLeft, cropTop);
 
     if (!impl_->tables.initialized)
-        PopulateColorTables(*impl_->processor, cropLeft, cropTop, impl_->cfg.gammaId, impl_->cfg.gammaFlags, impl_->tables);
+        PopulateColorTables(*impl_->processor, cropLeft, cropTop, impl_->cfg, impl_->tables);
 
     if (impl_->cfg.rawOnly)
     {
@@ -797,6 +865,12 @@ HRESULT CrmWorkerDecoder::DecodeFrame(
         CrmColorMetadata& cm = outFrame.colorMeta;
         cm.valid = true;
         cm.isLogOrHdr = impl_->tables.isLogOrHdr;
+        cm.applyCubeLut = impl_->tables.policy.applyCubeLut;
+        cm.useBt2020Yuv = (impl_->tables.policy.signaling.yuvMatrix == MFVideoTransferMatrix_BT2020_10);
+        cm.transferCurve = static_cast<uint32_t>(impl_->tables.policy.encodeCurve);
+        cm.exposureBoost = impl_->tables.policy.exposureBoost;
+        cm.shoulderFactor = impl_->tables.policy.shoulderFactor;
+        cm.customCubeLut = impl_->tables.customCubeLut;
         cm.rawWidth = sizes.raw_width;
         cm.rawHeight = sizes.raw_height;
         cm.cropLeft = cropLeft;

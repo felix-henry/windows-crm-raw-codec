@@ -184,19 +184,19 @@ inline void SetRegDwordValue(HKEY root, const std::wstring& subKey, const wchar_
     }
 }
 
-inline void ApplyThumbnailLutPreference(HKEY root, bool applyThumbLut)
+inline void ApplyDwordPreferenceOrClear(HKEY root, const wchar_t* valueName, bool enable, DWORD enabledValue)
 {
     const wchar_t* subKey = L"SOFTWARE\\CRMCodec";
-    if (applyThumbLut)
+    if (enable)
     {
-        SetRegDwordValue(root, subKey, L"ThumbnailMode", 0u);
+        SetRegDwordValue(root, subKey, valueName, enabledValue);
         return;
     }
 
     HKEY key = nullptr;
     if (RegOpenKeyExW(root, subKey, 0, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY, &key) == ERROR_SUCCESS)
     {
-        RegDeleteValueW(key, L"ThumbnailMode");
+        RegDeleteValueW(key, valueName);
         DWORD subKeys = 0;
         DWORD values = 0;
         const bool empty = (RegQueryInfoKeyW(
@@ -207,6 +207,16 @@ inline void ApplyThumbnailLutPreference(HKEY root, bool applyThumbLut)
         if (empty)
             RegDeleteTreeW(root, subKey);
     }
+}
+
+inline void ApplyThumbnailLutPreference(HKEY root, bool applyThumbLut)
+{
+    ApplyDwordPreferenceOrClear(root, L"ThumbnailMode", applyThumbLut, 0u);
+}
+
+inline void ApplyVideoLutPreference(HKEY root, bool applyVideoLut)
+{
+    ApplyDwordPreferenceOrClear(root, L"LogLutMode", applyVideoLut, 1u);
 }
 
 inline void SetRegStringValue(HKEY key, const wchar_t* name, const std::wstring& value)
@@ -267,19 +277,26 @@ inline void CleanupShadowingUserRegistration(const std::wstring& sysDir)
     }
 }
 
-inline std::wstring BuildInstallSuccessSummary(const std::wstring& targetDir, bool applyThumbLut)
+inline std::wstring BuildInstallSuccessSummary(const std::wstring& targetDir, bool applyThumbLut, bool applyVideoLut)
 {
     const wchar_t* thumbNote = applyThumbLut
         ? L(
-              L"\n\n.CRM Cinema RAW Light clips in Windows Explorer will render thumbnails with automatic Log/HDR Viewing-LUTs enabled (CLog2, CLog3, PQ & HLG).",
-              L"\n\n.CRM-Cinema-RAW-Light-Clips erhalten im Windows Explorer nun Thumbnails mit automatischem Log/HDR-Viewing-LUT (CLog2, CLog3, PQ & HLG).")
+              L"\n\nExplorer thumbnails: automatic Log/HDR Viewing-LUT enabled (CLog2, CLog3, PQ & HLG).",
+              L"\n\nExplorer-Vorschaubilder: automatischer Log/HDR-Viewing-LUT aktiv (CLog2, CLog3, PQ & HLG).")
         : L(
-              L"\n\n.CRM Cinema RAW Light clips in Windows Explorer will now display their original embedded camera previews cleanly without LUT filtering (CLog2/CLog3/PQ/HLG stay flat/authentic as shot).",
-              L"\n\n.CRM-Cinema-RAW-Light-Clips zeigen im Windows Explorer nun direkt die unveränderte Kamera-Vorschau ohne LUT-Filterung an (CLog2/CLog3/PQ/HLG bleiben originalgetreu wie aufgenommen).");
+              L"\n\nExplorer thumbnails: authentic embedded camera previews without LUT filtering (CLog2/CLog3/PQ/HLG stay flat as shot).",
+              L"\n\nExplorer-Vorschaubilder: unveränderte Kamera-Vorschau ohne LUT-Filterung (CLog2/CLog3/PQ/HLG bleiben originalgetreu).");
+    const wchar_t* videoNote = applyVideoLut
+        ? L(
+              L"\nVideo playback: automatic Rec.709 Viewing-LUT enabled for Log/HDR clips.",
+              L"\nVideo-Wiedergabe: automatischer Rec.709-Viewing-LUT für Log/HDR-Clips aktiv.")
+        : L(
+              L"\nVideo playback: authentic camera Log/HDR output without Viewing-LUT.",
+              L"\nVideo-Wiedergabe: originalgetreue Log/HDR-Wiedergabe ohne Viewing-LUT.");
     return std::wstring(L(
                L"Install path:\n",
                L"Installationspfad:\n")) +
-           targetDir + thumbNote +
+           targetDir + thumbNote + videoNote +
            L(
                L"\n\nTip: If old cached icons remain visible, clear them via Windows Disk Cleanup (cleanmgr.exe -> Thumbnails).",
                L"\n\nTipp: Falls alte gecachte Symbole sichtbar bleiben, können Sie diese über die Windows-Datenträgerbereinigung (cleanmgr.exe -> Miniaturansichten) leeren.");
@@ -291,7 +308,8 @@ inline bool FinalizeCodecInstall(
     bool quiet,
     uint64_t totalBytes,
     std::wstring* outError = nullptr,
-    bool applyThumbLut = false)
+    bool applyThumbLut = false,
+    bool applyVideoLut = false)
 {
     const std::wstring sysDir = GetSystemDirectoryPath();
 
@@ -342,6 +360,7 @@ inline bool FinalizeCodecInstall(
     }
 
     ApplyThumbnailLutPreference(regRoot, applyThumbLut);
+    ApplyVideoLutPreference(regRoot, applyVideoLut);
     RegisterUninstallEntry(regRoot, targetDir, totalBytes);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 
@@ -351,7 +370,7 @@ inline bool FinalizeCodecInstall(
             std::wstring(L(
                 L"Canon CRM Cinema RAW Light Codec has been installed successfully!\n\n",
                 L"Canon CRM Cinema RAW Light Codec wurde erfolgreich installiert!\n\n")) +
-            BuildInstallSuccessSummary(targetDir, applyThumbLut);
+            BuildInstallSuccessSummary(targetDir, applyThumbLut, applyVideoLut);
 
         MessageBoxW(nullptr, successMsg.c_str(), kAppTitle, MB_OK | MB_ICONINFORMATION);
     }
@@ -365,6 +384,8 @@ struct InstallCliOptions
     bool forceCurrentUser = false;
     bool applyThumbLut = false;
     bool thumbLutSpecified = false;
+    bool applyVideoLut = false;
+    bool videoLutSpecified = false;
     bool quiet = false;
     bool autoStart = false;
     bool uninstallMode = false;
@@ -391,6 +412,16 @@ inline InstallCliOptions ParseInstallCliOptions()
             {
                 opts.applyThumbLut = false;
                 opts.thumbLutSpecified = true;
+            }
+            else if (_wcsicmp(argv[i], L"--video-lut") == 0 || _wcsicmp(argv[i], L"/VIDEOLUT") == 0)
+            {
+                opts.applyVideoLut = true;
+                opts.videoLutSpecified = true;
+            }
+            else if (_wcsicmp(argv[i], L"--no-video-lut") == 0 || _wcsicmp(argv[i], L"/NOVIDEOLUT") == 0)
+            {
+                opts.applyVideoLut = false;
+                opts.videoLutSpecified = true;
             }
             else if (_wcsicmp(argv[i], L"/SILENT") == 0 || _wcsicmp(argv[i], L"/VERYSILENT") == 0 ||
                      _wcsicmp(argv[i], L"/quiet") == 0 || _wcsicmp(argv[i], L"--quiet") == 0)
@@ -429,7 +460,7 @@ inline int RunCodecSetupApp(
     const std::wstring& userDir = installed.userDir;
     const std::wstring selfPath = GetExecutablePath();
 
-    auto relaunchElevated = [&](bool quietFlag, bool allUsersFlag, bool thumbLut, bool autoRun, bool uninstallFlag) -> int {
+    auto relaunchElevated = [&](bool quietFlag, bool allUsersFlag, bool thumbLut, bool videoLut, bool autoRun, bool uninstallFlag) -> int {
         if (selfPath.empty())
         {
             if (quietFlag && onQuietErrorFn)
@@ -451,11 +482,12 @@ inline int RunCodecSetupApp(
                 args += L" ";
             args += L"/quiet";
         }
-        if (!uninstallFlag && thumbLut)
+        if (!uninstallFlag)
         {
             if (!args.empty())
                 args += L" ";
-            args += L"--thumb-lut";
+            args += thumbLut ? L"--thumb-lut" : L"--no-thumb-lut";
+            args += videoLut ? L" --video-lut" : L" --no-video-lut";
         }
         if (autoRun)
         {
@@ -477,7 +509,7 @@ inline int RunCodecSetupApp(
         {
             const bool wantAllUsers = !opts.forceCurrentUser && (opts.forceAllUsers || installed.hasSystemInstall);
             if (wantAllUsers && !currentlyElevated)
-                return relaunchElevated(true, true, false, false, true);
+                return relaunchElevated(true, true, false, false, false, true);
             bool ok = false;
             std::wstring unusedTitle;
             std::wstring unusedBody;
@@ -496,7 +528,7 @@ inline int RunCodecSetupApp(
         const bool installAllUsers =
             opts.forceAllUsers ? true : (opts.forceCurrentUser ? false : currentlyElevated);
         if (installAllUsers && !currentlyElevated)
-            return relaunchElevated(true, true, opts.applyThumbLut, false, false);
+            return relaunchElevated(true, true, opts.applyThumbLut, opts.applyVideoLut, false, false);
 
         if (!EnsureVCRedistReady(!currentlyElevated, true))
         {
@@ -525,7 +557,7 @@ inline int RunCodecSetupApp(
 
         std::wstring finalizeErr;
         const bool done = FinalizeCodecInstall(
-            targetDir, installAllUsers, true, writtenBytes, &finalizeErr, opts.applyThumbLut);
+            targetDir, installAllUsers, true, writtenBytes, &finalizeErr, opts.applyThumbLut, opts.applyVideoLut);
         if (!done && onQuietErrorFn)
             onQuietErrorFn(finalizeErr.empty() ? L"FinalizeCodecInstall returned false." : finalizeErr);
         return done ? 0 : 1;
@@ -541,8 +573,20 @@ inline int RunCodecSetupApp(
         }
     }
 
+    const bool initialThumbLut = opts.thumbLutSpecified
+        ? opts.applyThumbLut
+        : ReadThumbnailLutSetting(
+              HKEY_CURRENT_USER,
+              ReadThumbnailLutSetting(HKEY_LOCAL_MACHINE, false));
+
+    const bool initialVideoLut = opts.videoLutSpecified
+        ? opts.applyVideoLut
+        : ReadVideoLutSetting(
+              HKEY_CURRENT_USER,
+              ReadVideoLutSetting(HKEY_LOCAL_MACHINE, false));
+
     if (opts.forceAllUsers && !currentlyElevated)
-        return relaunchElevated(false, true, opts.applyThumbLut, true, opts.uninstallMode);
+        return relaunchElevated(false, true, initialThumbLut, initialVideoLut, true, opts.uninstallMode);
 
     bool initialAllUsers = currentlyElevated;
     if (opts.forceAllUsers)
@@ -556,17 +600,12 @@ inline int RunCodecSetupApp(
     else if (installed.hasUserInstall && !installed.hasSystemInstall)
         initialAllUsers = false;
 
-    const bool initialThumbLut = opts.thumbLutSpecified
-        ? opts.applyThumbLut
-        : ReadThumbnailLutSetting(
-              HKEY_CURRENT_USER,
-              ReadThumbnailLutSetting(HKEY_LOCAL_MACHINE, false));
-
     SetupWizardParams params;
     params.hInstance = hInstance;
     params.currentlyElevated = currentlyElevated;
     params.initialAllUsers = initialAllUsers;
     params.initialThumbLut = initialThumbLut;
+    params.initialVideoLut = initialVideoLut;
     params.autoStart = opts.autoStart;
     params.startInUninstallMode = opts.uninstallMode;
     params.hasUserInstall = installed.hasUserInstall;
@@ -581,7 +620,8 @@ inline int RunCodecSetupApp(
         return chosenAllUsers && !currentlyElevated;
     };
     params.installWorkerFn = [&](bool chosenAllUsers,
-                                 bool chosenLut,
+                                 bool chosenThumbLut,
+                                 bool chosenVideoLut,
                                  const ProgressReporter& progress,
                                  bool& outSuccess,
                                  std::wstring& outTitle,
@@ -649,7 +689,7 @@ inline int RunCodecSetupApp(
                 L"Registering Windows Shell thumbnail handler...",
                 L"Windows-Shell-Thumbnail-Handler wird registriert..."));
         std::wstring finalizeErr;
-        if (!FinalizeCodecInstall(targetDir, chosenAllUsers, true, writtenBytes, &finalizeErr, chosenLut))
+        if (!FinalizeCodecInstall(targetDir, chosenAllUsers, true, writtenBytes, &finalizeErr, chosenThumbLut, chosenVideoLut))
         {
             outSuccess = false;
             outTitle = L(L"Shell registration failed", L"Shell-Registrierung fehlgeschlagen");
@@ -662,7 +702,7 @@ inline int RunCodecSetupApp(
         outTitle = L(
             L"Canon CRM Codec installed",
             L"Canon CRM Codec installiert");
-        outBody = BuildInstallSuccessSummary(targetDir, chosenLut);
+        outBody = BuildInstallSuccessSummary(targetDir, chosenThumbLut, chosenVideoLut);
     };
     params.uninstallNeedsElevationFn = [&](bool removeAllUsers) {
         if (opts.forceCurrentUser || !removeAllUsers)
@@ -682,7 +722,7 @@ inline int RunCodecSetupApp(
     const int exitCode = RunSetupWizardWindow(params, uiChoice);
 
     if (uiChoice.accepted)
-        return relaunchElevated(false, uiChoice.allUsers, uiChoice.applyThumbLut, true, uiChoice.forUninstall);
+        return relaunchElevated(false, uiChoice.allUsers, uiChoice.applyThumbLut, uiChoice.applyVideoLut, true, uiChoice.forUninstall);
 
     return exitCode;
 }

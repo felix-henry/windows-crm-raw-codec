@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include "../src/ComUtil.h"
+#include "../src/CrmColorEngine.h"
 #include "../src/CrmDemuxer.h"
 #include "../src/CrmFrameDecoder.h"
 #include "../src/CrmGpuDebayer.h"
@@ -120,6 +121,7 @@ struct WorkerArgs
 {
     const wchar_t* inputPath = nullptr;
     const wchar_t* outPngPath = nullptr;
+    const wchar_t* outVideoPngPath = nullptr;
     const wchar_t* outWavPath = nullptr;
     bool showTracks = false;
     bool showAudioInfo = false;
@@ -134,19 +136,60 @@ struct WorkerArgs
     CrmOutputPixelFormat benchFmt = CrmOutputPixelFormat::NV12;
     uint16_t audioChannels = 2;
     bool skipLibRawProbe = false;
+    bool logLutExplicit = false;
+    CrmLogLutMode requestedLogLutMode = CrmLogLutMode::Authentic;
+    std::wstring cubePath;
+    std::shared_ptr<const CrmCubeLut> loadedCube;
+    std::wstring cubeError;
+    CrmResolvedColorPolicy colorPolicy{};
     CrmDecodeOptions opts{};
     HRESULT hr = E_FAIL;
     HRESULT demuxHr = S_OK;
     HRESULT wavHr = S_OK;
     HRESULT benchHr = S_OK;
+    HRESULT videoOutHr = S_OK;
     CrmProbeReport report{};
     CrmImageBGR24 image{};
+    CrmImageBGR24 videoImage{};
     CrmContainerInfo container{};
     CrmAudioOutputSpec audioSpec{};
     CrmSeekResult seekResult{};
     BenchResult benchResult{};
     std::vector<double> audioPeakDbfs;
 };
+
+void ResolveWorkerColorSettings(WorkerArgs& args, uint32_t gammaId, uint32_t gammaFlags)
+{
+    CrmLogLutMode reqMode = args.requestedLogLutMode;
+    std::wstring cubeFile = args.cubePath;
+    if (!args.logLutExplicit)
+    {
+        if (!cubeFile.empty())
+        {
+            reqMode = CrmLogLutMode::CustomCube;
+        }
+        else
+        {
+            const DWORD regMode = ReadCrmCodecTuningDword(L"LogLutMode", 0u);
+            reqMode = (regMode <= 2u) ? static_cast<CrmLogLutMode>(regMode) : CrmLogLutMode::Authentic;
+            if (reqMode == CrmLogLutMode::CustomCube)
+                cubeFile = ReadCrmCodecTuningString(L"CustomCubeLutPath");
+        }
+    }
+    args.requestedLogLutMode = reqMode;
+    args.cubePath = cubeFile;
+    args.loadedCube.reset();
+    args.cubeError.clear();
+    if (reqMode == CrmLogLutMode::CustomCube && !cubeFile.empty())
+    {
+        auto cube = std::make_shared<CrmCubeLut>();
+        if (LoadCubeLutFromFile(cubeFile, *cube, args.cubeError))
+            args.loadedCube = std::move(cube);
+    }
+    const bool hasValidCube = (args.loadedCube && args.loadedCube->IsValid());
+    args.colorPolicy = ResolveColorPolicy(
+        gammaId, gammaFlags, reqMode, hasValidCube, args.benchFmt == CrmOutputPixelFormat::RGB32);
+}
 
 uint64_t FileTimeToU64(const FILETIME& ft)
 {
@@ -170,6 +213,8 @@ HRESULT RunDecodeBenchmark(const CrmDemuxer& demuxer, WorkerArgs& args)
     cfg.rawOnly = args.benchGpu;
     cfg.proxyScale = args.benchProxy;
     cfg.outputFormat = args.benchFmt;
+    cfg.logLutMode = args.requestedLogLutMode;
+    cfg.customCubeLut = args.loadedCube;
 
     ComputeProxyOutputDimensions(cfg.srcWidth, cfg.srcHeight, cfg.proxyScale, args.benchResult.outWidth, args.benchResult.outHeight);
 
@@ -326,6 +371,103 @@ int32_t DecodePcmScalarToInt32(const uint8_t* p, uint16_t bits)
     return 0;
 }
 
+HRESULT RenderSingleVideoFramePng(const CrmDemuxer& demuxer, WorkerArgs& args)
+{
+    const auto& v = demuxer.Info().video;
+    if (!v.present || v.frames.empty() || v.singleFrameTemplate.empty())
+        return E_FAIL;
+
+    const uint32_t frameIdx = (std::min<uint32_t>)(
+        args.opts.frameIndex, static_cast<uint32_t>(v.frames.size() - 1u));
+    std::vector<uint8_t> payload;
+    HRESULT hr = demuxer.ReadVideoFramePayload(frameIdx, payload);
+    if (FAILED(hr))
+        return hr;
+
+    CrmFrameDecoderConfig cfg{};
+    cfg.singleFrameTemplate = v.singleFrameTemplate;
+    cfg.stszSizeOffset = v.templateStszSizeOffset;
+    cfg.mdatSizeOffset = v.templateMdatSizeOffset;
+    cfg.srcWidth = v.width;
+    cfg.srcHeight = v.height;
+    cfg.gammaId = demuxer.Info().gamma.customGammaId;
+    cfg.gammaFlags = demuxer.Info().gamma.customGammaFlags;
+    cfg.rawOnly = args.benchGpu;
+    cfg.proxyScale = args.benchProxy;
+    cfg.outputFormat = CrmOutputPixelFormat::RGB32;
+    cfg.logLutMode = args.requestedLogLutMode;
+    cfg.customCubeLut = args.loadedCube;
+
+    auto dec = std::make_unique<CrmWorkerDecoder>();
+    hr = dec->Configure(cfg);
+    if (FAILED(hr))
+        return hr;
+
+    CrmDecodedFrame df{};
+    hr = dec->DecodeFrame(
+        payload.data(),
+        payload.size(),
+        v.frames[frameIdx].pts100ns,
+        v.frames[frameIdx].duration100ns,
+        frameIdx,
+        true,
+        df);
+    if (FAILED(hr))
+        return hr;
+
+    std::vector<uint8_t> rgb32Data;
+    uint32_t w = df.width;
+    uint32_t h = df.height;
+    uint32_t stride = df.stride;
+    if (args.benchGpu)
+    {
+        auto gpu = std::make_unique<CrmGpuDebayer>();
+        hr = gpu->InitializeStandalone();
+        if (FAILED(hr))
+            return hr;
+        const uint32_t byteSize = w * h * 4u;
+        rgb32Data.resize(byteSize);
+        size_t written = 0;
+        hr = gpu->ProcessToCpuBuffer(
+            df,
+            cfg.proxyScale,
+            CrmOutputPixelFormat::RGB32,
+            args.benchDemosaic,
+            rgb32Data.data(),
+            rgb32Data.size(),
+            w,
+            h,
+            stride,
+            written);
+        if (FAILED(hr))
+            return hr;
+    }
+    else
+    {
+        rgb32Data = std::move(df.data);
+    }
+
+    if (rgb32Data.size() < static_cast<size_t>(stride) * h)
+        return E_FAIL;
+
+    args.videoImage.width = w;
+    args.videoImage.height = h;
+    args.videoImage.stride = w * 3u;
+    args.videoImage.pixels.resize(static_cast<size_t>(args.videoImage.stride) * h);
+    for (uint32_t y = 0; y < h; ++y)
+    {
+        const uint8_t* src = rgb32Data.data() + static_cast<size_t>(y) * stride;
+        uint8_t* dst = args.videoImage.pixels.data() + static_cast<size_t>(y) * args.videoImage.stride;
+        for (uint32_t x = 0; x < w; ++x)
+        {
+            dst[x * 3u + 0] = src[x * 4u + 0];
+            dst[x * 3u + 1] = src[x * 4u + 1];
+            dst[x * 3u + 2] = src[x * 4u + 2];
+        }
+    }
+    return S_OK;
+}
+
 DWORD WINAPI RunProbeWorker(LPVOID param)
 {
     auto* args = static_cast<WorkerArgs*>(param);
@@ -337,7 +479,8 @@ DWORD WINAPI RunProbeWorker(LPVOID param)
     if (FAILED(args->hr) || !stream)
         return 1;
 
-    const bool needDemuxer = args->showTracks || args->showAudioInfo || args->outWavPath != nullptr || args->hasSeekMs || args->runBench;
+    const bool needDemuxer = args->showTracks || args->showAudioInfo || args->outWavPath != nullptr ||
+                             args->hasSeekMs || args->runBench || args->outVideoPngPath != nullptr;
     if (needDemuxer)
     {
         auto demuxer = std::make_unique<CrmDemuxer>();
@@ -345,6 +488,7 @@ DWORD WINAPI RunProbeWorker(LPVOID param)
         if (SUCCEEDED(args->demuxHr))
         {
             args->container = demuxer->Info();
+            ResolveWorkerColorSettings(*args, args->container.gamma.customGammaId, args->container.gamma.customGammaFlags);
             args->audioSpec = demuxer->BuildAudioOutputSpec(args->audioChannels);
             if (args->hasSeekMs)
             {
@@ -385,6 +529,8 @@ DWORD WINAPI RunProbeWorker(LPVOID param)
             }
             if (args->outWavPath)
                 args->wavHr = demuxer->ExportWav(args->outWavPath, args->audioChannels);
+            if (args->outVideoPngPath)
+                args->videoOutHr = RenderSingleVideoFramePng(*demuxer, *args);
             if (args->runBench)
                 args->benchHr = RunDecodeBenchmark(*demuxer, *args);
         }
@@ -405,16 +551,18 @@ DWORD WINAPI RunProbeWorker(LPVOID param)
     }
 
     stream->Release();
-    return SUCCEEDED(args->hr) && SUCCEEDED(args->demuxHr) && SUCCEEDED(args->wavHr) && SUCCEEDED(args->benchHr) ? 0 : 1;
+    return SUCCEEDED(args->hr) && SUCCEEDED(args->demuxHr) && SUCCEEDED(args->wavHr) &&
+           SUCCEEDED(args->benchHr) && SUCCEEDED(args->videoOutHr) ? 0 : 1;
 }
 
 void PrintUsage()
 {
     std::printf(
-        "Usage: crm_probe.exe <input.CRM> [--out <frame.png>] [--frame N] [--maxframes N]\n"
+        "Usage: crm_probe.exe <input.CRM> [--out <frame.png>] [--video-out <frame.png>] [--frame N] [--maxframes N]\n"
         "                     [--half|--full|--thumb] [--low-stack]\n"
         "                     [--tracks] [--audio-info] [--audio-out <out.wav>] [--audio-channels 2|4]\n"
         "                     [--seek-ms <ms>]\n"
+        "                     [--log-lut auto|off|rec709|cube] [--cube <lut.cube>]\n"
         "                     [--bench] [--bench-frames N] [--proxy full|half|quarter]\n"
         "                     [--fmt nv12|p010|rgb32] [--threads N] [--gpu] [--demosaic hq|bilinear]\n");
 }
@@ -438,6 +586,47 @@ int wmain(int argc, wchar_t** argv)
         {
             args.outPngPath = argv[++i];
             args.opts.decodeImage = true;
+        }
+        else if (wcscmp(argv[i], L"--video-out") == 0 && i + 1 < argc)
+        {
+            args.outVideoPngPath = argv[++i];
+        }
+        else if (wcscmp(argv[i], L"--log-lut") == 0 && i + 1 < argc)
+        {
+            const wchar_t* m = argv[++i];
+            if (_wcsicmp(m, L"auto") == 0)
+            {
+                args.logLutExplicit = false;
+            }
+            else if (_wcsicmp(m, L"off") == 0 || _wcsicmp(m, L"authentic") == 0)
+            {
+                args.logLutExplicit = true;
+                args.requestedLogLutMode = CrmLogLutMode::Authentic;
+            }
+            else if (_wcsicmp(m, L"rec709") == 0 || _wcsicmp(m, L"709") == 0)
+            {
+                args.logLutExplicit = true;
+                args.requestedLogLutMode = CrmLogLutMode::AutoRec709;
+            }
+            else if (_wcsicmp(m, L"cube") == 0)
+            {
+                args.logLutExplicit = true;
+                args.requestedLogLutMode = CrmLogLutMode::CustomCube;
+            }
+            else
+            {
+                PrintUsage();
+                return 2;
+            }
+        }
+        else if (wcscmp(argv[i], L"--cube") == 0 && i + 1 < argc)
+        {
+            args.cubePath = argv[++i];
+            if (!args.logLutExplicit)
+            {
+                args.logLutExplicit = true;
+                args.requestedLogLutMode = CrmLogLutMode::CustomCube;
+            }
         }
         else if (wcscmp(argv[i], L"--frame") == 0 && i + 1 < argc)
         {
@@ -539,7 +728,8 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
-    const bool hasDemuxFlags = args.showTracks || args.showAudioInfo || args.outWavPath != nullptr || args.hasSeekMs || args.runBench;
+    const bool hasDemuxFlags = args.showTracks || args.showAudioInfo || args.outWavPath != nullptr ||
+                             args.hasSeekMs || args.runBench || args.outVideoPngPath != nullptr;
     args.skipLibRawProbe = hasDemuxFlags && !args.opts.decodeImage && args.opts.frameIndex == 0;
 
     bool lowStack = false;
@@ -645,7 +835,7 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
-    if ((args.showTracks || args.showAudioInfo || args.outWavPath || args.hasSeekMs || args.runBench) && SUCCEEDED(args.demuxHr))
+    if ((args.showTracks || args.showAudioInfo || args.outWavPath || args.hasSeekMs || args.runBench || args.outVideoPngPath) && SUCCEEDED(args.demuxHr))
     {
         const auto& c = args.container;
         const auto& v = c.video;
@@ -662,6 +852,12 @@ int wmain(int argc, wchar_t** argv)
                     durSec, static_cast<unsigned long long>(c.movieDuration), c.movieTimescale);
         std::printf("CMT3 Gamma / Orient  : %s (0x4032=0x%X, 0x4041=0x%X, orient=%u)\n",
                     c.gamma.GammaLabel(), c.gamma.customGammaId, c.gamma.customGammaFlags, c.gamma.exifOrientation);
+        std::wprintf(L"Color Pipeline       : %s (encode=%s, BT.2020=%s)\n",
+                     LogLutModeLabel(args.colorPolicy.effectiveMode),
+                     TransferCurveLabel(args.colorPolicy.encodeCurve),
+                     args.colorPolicy.signaling.useBt2020Gamut ? L"yes" : L"no");
+        if (!args.cubeError.empty())
+            std::wprintf(L"Custom .cube Warning : %s (%s)\n", args.cubeError.c_str(), args.cubePath.c_str());
 
         if (args.showTracks)
         {
@@ -717,6 +913,19 @@ int wmain(int argc, wchar_t** argv)
                         static_cast<unsigned long long>(sr.audioChunkOffset));
         }
 
+        if (args.outVideoPngPath && SUCCEEDED(args.videoOutHr))
+        {
+            ComInitGuard comGuard;
+            const HRESULT saveHr = SaveBGR24ToPng(args.videoImage, args.outVideoPngPath);
+            if (FAILED(saveHr))
+            {
+                std::fwprintf(stderr, L"Failed to save video PNG '%s': 0x%08X\n", args.outVideoPngPath, saveHr);
+                return 1;
+            }
+            std::wprintf(L"Saved Video PNG      : %s (%ux%u)\n",
+                         args.outVideoPngPath, args.videoImage.width, args.videoImage.height);
+        }
+
         if (args.outWavPath && SUCCEEDED(args.wavHr))
         {
             std::wprintf(L"Saved WAV            : %s (%uch %u-bit LE @ %u Hz)\n",
@@ -759,10 +968,11 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
-    if (!SUCCEEDED(args.hr) || FAILED(args.demuxHr) || FAILED(args.wavHr) || FAILED(args.benchHr))
+    if (!SUCCEEDED(args.hr) || FAILED(args.demuxHr) || FAILED(args.wavHr) ||
+        FAILED(args.benchHr) || FAILED(args.videoOutHr))
     {
-        std::fprintf(stderr, "Probe/Demux/Bench failed: hr=0x%08X demuxHr=0x%08X wavHr=0x%08X benchHr=0x%08X (openRc=%d, unpackRc=%d, processRc=%d)\n",
-                     args.hr, args.demuxHr, args.wavHr, args.benchHr, r.librawOpenRc, r.librawUnpackRc, r.librawProcessRc);
+        std::fprintf(stderr, "Probe/Demux/Bench failed: hr=0x%08X demuxHr=0x%08X wavHr=0x%08X benchHr=0x%08X videoOutHr=0x%08X (openRc=%d, unpackRc=%d, processRc=%d)\n",
+                     args.hr, args.demuxHr, args.wavHr, args.benchHr, args.videoOutHr, r.librawOpenRc, r.librawUnpackRc, r.librawProcessRc);
         return 1;
     }
 

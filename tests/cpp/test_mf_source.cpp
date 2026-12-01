@@ -631,6 +631,14 @@ DWORD WINAPI RunSyntheticPositiveWorker(LPVOID param)
             std::fprintf(stderr, "Synthetic tmcd/variable-CTMD check failed\n");
             ++a->failures;
         }
+        const auto audSpec2 = demuxer->BuildAudioOutputSpec(2);
+        const auto audSpec4 = demuxer->BuildAudioOutputSpec(4);
+        if (!audSpec2.valid || audSpec2.channels != 2 || audSpec2.bytesPerFrame != 6 ||
+            !audSpec4.valid || audSpec4.channels != 2 || audSpec4.bytesPerFrame != 6)
+        {
+            std::fprintf(stderr, "Synthetic AudioOutputSpec check failed\n");
+            ++a->failures;
+        }
         demuxer->Close();
     }
     if (memStream)
@@ -663,6 +671,30 @@ DWORD WINAPI RunSyntheticPositiveWorker(LPVOID param)
 
         if (a->failures == 0)
         {
+            // Verify MF color signaling & CMT3 gamma attributes on synthetic CLog2 video stream
+            IMFStreamDescriptor* sd0 = nullptr;
+            IMFMediaTypeHandler* mth0 = nullptr;
+            IMFMediaType* mt0 = nullptr;
+            UINT32 gId = 0, primaries = 0, transFn = 0, yuvMat = 0, nomRange = 0;
+            if (FAILED(streams[0]->GetStreamDescriptor(&sd0)) || !sd0 ||
+                FAILED(sd0->GetMediaTypeHandler(&mth0)) || !mth0 ||
+                FAILED(mth0->GetCurrentMediaType(&mt0)) || !mt0 ||
+                FAILED(mt0->GetUINT32(CRM_MT_GAMMA_ID, &gId)) || gId != 0x19u ||
+                FAILED(mt0->GetUINT32(MF_MT_VIDEO_PRIMARIES, &primaries)) || primaries != MFVideoPrimaries_BT709 ||
+                FAILED(mt0->GetUINT32(MF_MT_TRANSFER_FUNCTION, &transFn)) || transFn != MFVideoTransFunc_709 ||
+                FAILED(mt0->GetUINT32(MF_MT_YUV_MATRIX, &yuvMat)) || yuvMat != MFVideoTransferMatrix_BT709 ||
+                FAILED(mt0->GetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, &nomRange)) || nomRange != MFNominalRange_16_235)
+            {
+                std::fprintf(stderr, "Synthetic MF video color signaling check failed\n");
+                ++a->failures;
+            }
+            if (mt0)
+                mt0->Release();
+            if (mth0)
+                mth0->Release();
+            if (sd0)
+                sd0->Release();
+
             // Drain video frames 0 (16x0xAA), 1 (20x0xBB), then EOS
             bool eos = false;
             LONGLONG pts = -1;

@@ -3,6 +3,16 @@
 All notable technical changes to **Canon CRM Cinema RAW Light Codec** are documented in this file.  
 For short, plain-English release notes used automatically on GitHub Releases (`v*`), see [RELEASES.md](RELEASES.md).
 
+## v0.5.0
+
+- **Canon Log / HDR Color Engine, `.cube` 3D-LUTs & Authentic Playback Default (`src/CrmColorEngine.*`, `src/shaders/CrmDebayer.hlsl`, `src/CrmGpuDebayer.cpp`, `src/CrmFrameDecoder.*`, `src/CrmVideoDecoderMft.cpp`, `src/CrmMediaSource.cpp`)**:
+  - Added unified `CrmColorEngine` (`CrmLogLutMode::Authentic = 0` default, `AutoRec709 = 1`, `CustomCube = 2`) with dynamic Media Foundation color signaling (`MF_MT_VIDEO_PRIMARIES`, `MF_MT_TRANSFER_FUNCTION`, `MF_MT_YUV_MATRIX`, `MF_MT_VIDEO_NOMINAL_RANGE`) driven by `CMT3` tags (`0x4032` / `0x4041`):
+    - **Authentic default (`LogLutMode = 0`):** `CLog2` (`0x19`) and `CLog3` (`0x24` / `0x8002`) encode true Canon Log 2 / Log 3 OETFs calibrated against camera `PRVW` previews; `HDR PQ` (`0x26`) and `HDR HLG` (`0x27`) transform linear RAW into **BT.2020** primaries with **ST.2084 PQ / BT.2100 HLG** transfer curves and **BT.2020** YUV packing for `P010` & `NV12`.
+    - **Automatic Rec.709 Viewing-LUT (`LogLutMode = 1`) & Custom `.cube` 3D-LUT (`LogLutMode = 2`):** Identical CPU (`CrmFrameDecoder`) and HLSL D3D11 GPU (`CrmDebayer.hlsl` `Texture3D<float4>` + `SamplerState` trilinear sampling) pipelines, locale-independent ASCII `.cube` parser (`LUT_3D_SIZE`, `DOMAIN_MIN`/`DOMAIN_MAX`) via `CustomCubeLutPath`, and graceful fallback on invalid LUT files.
+  - Added `AudioChannelMode` (`2` stereo pair default vs. `4` four-channel mono) registry tuning in `CRMMediaSource.dll`.
+  - Extended `tools/SetupUi.cpp` / `tools/InstallCore.h` / `tools/UninstallCore.h` with a second off-by-default Viewing-LUT toggle (*Apply automatic Viewing-LUT during video playback*, `--video-lut` / `--no-video-lut` → `LogLutMode = 1`) and a short retry loop around `DeleteFileW` before `MOVEFILE_DELAY_UNTIL_REBOOT` during uninstall cleanup.
+  - Extended `crm_probe.exe` (`--log-lut auto|off|rec709|cube`, `--cube <lut.cube>`, `--video-out <frame.png>`) and automated contract, `.cube` GPU/CPU, CLog2 distinction, and `--video-lut` E2E tests.
+
 ## v0.4.2
 
 - **Modular Test Suite & Clean User Packages (`tests/` & `tests/cpp/`)**:

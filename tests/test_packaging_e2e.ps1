@@ -89,23 +89,39 @@ try {
         if ($p.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet failed with $($p.ExitCode)" }
         Assert-RegisteredShellWorks "PerUser" "HKCU:" $userDir $testThumbExe $localCrm $tmpE2eDir
 
-        # Installer --thumb-lut preference & HKCU Registry Tuning (ThumbnailMode=0/2)
+        # Installer --thumb-lut / --video-lut preferences & HKCU Registry Tuning
         Invoke-WithHkcuThumbMode -Mode $null -ScriptBlock {
-            $pLut = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet --thumb-lut" -Wait -PassThru
-            if ($pLut.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet --thumb-lut failed with $($pLut.ExitCode)" }
-            $lutModeVal = (Get-ItemProperty -Path "HKCU:\SOFTWARE\CRMCodec" -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode
-            if ($lutModeVal -ne 0) { throw "Setup.exe --thumb-lut did not set ThumbnailMode=0 (got '$lutModeVal')" }
-            Assert-RegisteredShellWorks "PerUser-SetupThumbLut" "HKCU:" $userDir $testThumbExe $localCrm $tmpE2eDir
+            $hkcuReg = "HKCU:\SOFTWARE\CRMCodec"
+            $hadLogKey = Test-Path $hkcuReg
+            $prevLogMode = if ($hadLogKey) { (Get-ItemProperty -Path $hkcuReg -Name "LogLutMode" -ErrorAction SilentlyContinue).LogLutMode } else { $null }
+            try {
+                $pLut = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet --thumb-lut --video-lut" -Wait -PassThru
+                if ($pLut.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet --thumb-lut --video-lut failed with $($pLut.ExitCode)" }
+                $lutModeVal = (Get-ItemProperty -Path $hkcuReg -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode
+                if ($lutModeVal -ne 0) { throw "Setup.exe --thumb-lut did not set ThumbnailMode=0 (got '$lutModeVal')" }
+                $videoLutVal = (Get-ItemProperty -Path $hkcuReg -Name "LogLutMode" -ErrorAction SilentlyContinue).LogLutMode
+                if ($videoLutVal -ne 1) { throw "Setup.exe --video-lut did not set LogLutMode=1 (got '$videoLutVal')" }
+                Assert-RegisteredShellWorks "PerUser-SetupLuts" "HKCU:" $userDir $testThumbExe $localCrm $tmpE2eDir
 
-            $pNoLut = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet" -Wait -PassThru
-            if ($pNoLut.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet (default no-lut) failed with $($pNoLut.ExitCode)" }
-            $defaultModeVal = (Get-ItemProperty -Path "HKCU:\SOFTWARE\CRMCodec" -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode
-            if ($null -ne $defaultModeVal) { throw "Setup.exe without --thumb-lut should clear ThumbnailMode to default original preview (got '$defaultModeVal')" }
-            Assert-RegisteredShellWorks "PerUser-SetupDefault" "HKCU:" $userDir $testThumbExe $localCrm $tmpE2eDir
+                $pNoLut = Start-Process -FilePath $setupExe -ArgumentList "/CURRENTUSER /quiet" -Wait -PassThru
+                if ($pNoLut.ExitCode -ne 0) { throw "Setup.exe /CURRENTUSER /quiet (default no-lut) failed with $($pNoLut.ExitCode)" }
+                $defaultModeVal = (Get-ItemProperty -Path $hkcuReg -Name "ThumbnailMode" -ErrorAction SilentlyContinue).ThumbnailMode
+                if ($null -ne $defaultModeVal) { throw "Setup.exe without --thumb-lut should clear ThumbnailMode to default original preview (got '$defaultModeVal')" }
+                $defaultVideoVal = (Get-ItemProperty -Path $hkcuReg -Name "LogLutMode" -ErrorAction SilentlyContinue).LogLutMode
+                if ($null -ne $defaultVideoVal) { throw "Setup.exe without --video-lut should clear LogLutMode to default authentic playback (got '$defaultVideoVal')" }
+                Assert-RegisteredShellWorks "PerUser-SetupDefault" "HKCU:" $userDir $testThumbExe $localCrm $tmpE2eDir
 
-            New-Item -Path "HKCU:\SOFTWARE\CRMCodec" -Force | Out-Null
-            New-ItemProperty -Path "HKCU:\SOFTWARE\CRMCodec" -Name "ThumbnailMode" -PropertyType DWord -Value 2 -Force | Out-Null
-            Assert-RegisteredShellWorks "PerUser-Tuning" "HKCU:" $userDir $testThumbExe $localCrm $tmpE2eDir
+                New-Item -Path $hkcuReg -Force | Out-Null
+                New-ItemProperty -Path $hkcuReg -Name "ThumbnailMode" -PropertyType DWord -Value 2 -Force | Out-Null
+                Assert-RegisteredShellWorks "PerUser-Tuning" "HKCU:" $userDir $testThumbExe $localCrm $tmpE2eDir
+            } finally {
+                if ($null -ne $prevLogMode) {
+                    New-Item -Path $hkcuReg -Force | Out-Null
+                    Set-ItemProperty -Path $hkcuReg -Name "LogLutMode" -Value $prevLogMode -Force
+                } elseif (Test-Path $hkcuReg) {
+                    Remove-ItemProperty -Path $hkcuReg -Name "LogLutMode" -ErrorAction SilentlyContinue
+                }
+            }
         }
 
         # Lock-safe in-place Setup upgrade & update.ps1 while CRMThumbnailProvider.dll is loaded

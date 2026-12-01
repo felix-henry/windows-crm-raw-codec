@@ -3,6 +3,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "CrmColorEngine.h"
 #include <windows.h>
 
 #include <atomic>
@@ -33,6 +34,9 @@ struct CrmColorMetadata
 {
     bool valid = false;
     bool isLogOrHdr = false;
+    bool applyCubeLut = false;
+    bool useBt2020Yuv = false;
+    uint32_t transferCurve = 0; // static_cast<uint32_t>(CrmTransferCurve)
     uint32_t rawWidth = 0;
     uint32_t rawHeight = 0;
     uint32_t cropLeft = 0;
@@ -40,7 +44,10 @@ struct CrmColorMetadata
     uint8_t bayerQuadColor[4]{}; // colors for (0,0),(0,1),(1,0),(1,1) relative to active crop top/left: 0=R,1=G,2=B
     float black[4]{};
     float scale[4]{};
-    float matrix[3][3]{}; // camera RGB -> linear Rec.709/sRGB
+    float matrix[3][3]{}; // camera RGB -> linear output working gamut (Rec.709 or Rec.2020)
+    float exposureBoost = 1.15f;
+    float shoulderFactor = 0.14f;
+    std::shared_ptr<const CrmCubeLut> customCubeLut;
 };
 
 struct CrmFrameDecoderConfig
@@ -55,6 +62,8 @@ struct CrmFrameDecoderConfig
     bool rawOnly = false;
     CrmProxyScale proxyScale = CrmProxyScale::Half;
     CrmOutputPixelFormat outputFormat = CrmOutputPixelFormat::NV12;
+    CrmLogLutMode logLutMode = CrmLogLutMode::Authentic;
+    std::shared_ptr<const CrmCubeLut> customCubeLut;
 };
 
 struct CrmDecodedFrame

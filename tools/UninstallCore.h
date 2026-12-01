@@ -33,13 +33,29 @@ inline void RemoveDirectoryContentsOrSchedule(
             {
                 RemoveDirectoryContentsOrSchedule(full, selfExePath, result);
             }
-            else if (!DeleteFileW(full.c_str()))
+            else
             {
-                if (!selfExePath.empty() && _wcsicmp(full.c_str(), selfExePath.c_str()) == 0)
-                    result.deferredSelfDir = dir;
-                else
-                    result.otherFilesScheduledForReboot = true;
-                MoveFileExW(full.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+                bool deleted = DeleteFileW(full.c_str()) != FALSE;
+                for (int attempt = 0; !deleted && attempt < 4; ++attempt)
+                {
+                    // Short retry absorbs transient Windows Defender / Explorer handle releases.
+                    const DWORD err = GetLastError();
+                    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+                    {
+                        deleted = true;
+                        break;
+                    }
+                    Sleep(150);
+                    deleted = DeleteFileW(full.c_str()) != FALSE;
+                }
+                if (!deleted)
+                {
+                    if (!selfExePath.empty() && _wcsicmp(full.c_str(), selfExePath.c_str()) == 0)
+                        result.deferredSelfDir = dir;
+                    else
+                        result.otherFilesScheduledForReboot = true;
+                    MoveFileExW(full.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+                }
             }
         } while (FindNextFileW(hFind, &ffd));
         FindClose(hFind);
@@ -80,22 +96,32 @@ inline std::wstring ReadInstalledDisplayVersion(HKEY regRoot)
     return {};
 }
 
-inline bool ReadThumbnailLutSetting(HKEY regRoot, bool defaultValue = false)
+inline DWORD ReadCrmCodecDword(HKEY regRoot, const wchar_t* valueName, DWORD defaultValue)
 {
-    DWORD mode = 2;
-    DWORD size = sizeof(mode);
+    DWORD value = defaultValue;
+    DWORD size = sizeof(value);
     if (RegGetValueW(
             regRoot,
             L"SOFTWARE\\CRMCodec",
-            L"ThumbnailMode",
+            valueName,
             RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
             nullptr,
-            &mode,
+            &value,
             &size) == ERROR_SUCCESS)
     {
-        return (mode == 0);
+        return value;
     }
     return defaultValue;
+}
+
+inline bool ReadThumbnailLutSetting(HKEY regRoot, bool defaultValue = false)
+{
+    return ReadCrmCodecDword(regRoot, L"ThumbnailMode", defaultValue ? 0u : 2u) == 0u;
+}
+
+inline bool ReadVideoLutSetting(HKEY regRoot, bool defaultValue = false)
+{
+    return ReadCrmCodecDword(regRoot, L"LogLutMode", defaultValue ? 1u : 0u) == 1u;
 }
 
 inline InstalledScopesInfo DetectInstalledScopes()

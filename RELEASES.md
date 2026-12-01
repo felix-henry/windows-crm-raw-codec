@@ -3,6 +3,19 @@
 Short, easy-to-read release descriptions used by GitHub Releases when a new version tag (`v*`) is pushed.  
 For full technical details, see [CHANGELOG.md](CHANGELOG.md).
 
+## v0.5.0
+
+Milestone pre-release introducing the **Canon Log / HDR Color Engine** across both CPU and Direct3D 11 GPU shaders—preserving authentic Log/HDR camera curves by default while supporting optional Rec.709 Viewing-LUTs, custom `.cube` 3D-LUTs, and configurable 2- or 4-channel PCM audio.
+
+### 🎨 Canon Log / HDR Color Engine & `.cube` 3D-LUTs
+- **Authentic Log/HDR Playback by Default (`LogLutMode = 0`):** `CLog2` (`0x19`) and `CLog3` (`0x24`) encode true Canon Log 2 / 3 curves calibrated to camera previews, while `HDR PQ` (`0x26`) and `HDR HLG` (`0x27`) map linear sensor data into **BT.2020** (`ST.2084` / `BT.2100 HLG`) with matching Media Foundation color signaling (`MF_MT_VIDEO_PRIMARIES`, `MF_MT_TRANSFER_FUNCTION`, `MF_MT_YUV_MATRIX`) across `P010` and `NV12`.
+- **Optional Rec.709 Viewing-LUT (`LogLutMode = 1`) & Custom `.cube` 3D-LUTs (`LogLutMode = 2`):** Identical CPU and HLSL `Texture3D` GPU trilinear paths configured via `CustomCubeLutPath` (with clean fallback if a `.cube` file is missing or invalid).
+- **Audio Channel Selection & CLI Color Flags:** Added `AudioChannelMode` (`2` stereo pair default vs. `4` discrete mono PCM channels) in `CRMMediaSource.dll`, plus `--log-lut auto|off|rec709|cube`, `--cube <lut.cube>`, and `--video-out <frame.png>` in `crm_probe.exe`.
+
+### 🖥️ Installer Option & Reliability Fixes
+- **Optional Video Viewing-LUT Toggle (`Setup.exe` / `Install.exe`):** Added a second off-by-default checkbox (*"Apply automatic Viewing-LUT during video playback"*, `--video-lut` / `--no-video-lut` → `LogLutMode = 1`) cleanly separated in the dark installer window.
+- **Safer Uninstall File Removal (`UninstallCore.h`):** Added a short delete retry loop before scheduling reboot cleanup to avoid transient Windows Defender / handle locks during uninstalls.
+
 ## v0.4.2
 
 Maintenance pre-release separating internal C++ and PowerShell test suites from end-user packages (`tools/` vs. `tests/`), making user installs cleaner and allowing targeted test runs in CI and local builds.

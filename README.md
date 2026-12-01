@@ -2,7 +2,7 @@
 
 Native Windows 10 and 11 codec and thumbnail support for **Canon `.CRM` (Cinema RAW Light)** files across **4K to 8K** (including **Canon EOS R6 Mark III**, EOS C50, R5 / R5 C / R5 Mark II, R1, R3, C80, C400, C70, C200, C300 Mark III, and C500 Mark II), powered by **LibRaw**.
 
-> **Status:** Active **`v0.4.2` pre-release** — Explorer thumbnails, native Windows 11 dark `Setup.exe` (with Maintenance & Uninstall modes), the Media Foundation demuxer/source (`CRMMediaSource.dll`), and the CPU + Direct3D 11 GPU video-decoder MFT (`CRMVideoDecoder.dll`) are tagged as a source-only pre-release under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases) (build locally via `scripts/build.ps1 -Package`); binary installers will ship with **`v1.0.0`** after Log/HDR GPU LUTs and Explorer metadata complete.
+> **Status:** Active **`v0.5.0` pre-release** — Explorer thumbnails, native Windows 11 dark `Setup.exe` (with Maintenance & Uninstall modes), the Media Foundation demuxer/source (`CRMMediaSource.dll`), the CPU + Direct3D 11 GPU video-decoder MFT (`CRMVideoDecoder.dll`), and the Canon Log / HDR Color Engine (including `.cube` 3D-LUTs) are tagged as a source-only pre-release under [GitHub Releases](https://github.com/felix-henry/windows-crm-raw-codec/releases) (build locally via `scripts/build.ps1 -Package`); prebuilt binary installers will ship with **`v1.0.0`**.
 
 ---
 
@@ -62,11 +62,11 @@ Designed generically across all **Canon `.CRM` (Cinema RAW Light — HQ / ST / L
 
 <div align="center">
 
-[![Website](https://img.shields.io/badge/Website-felixhenry.de-111827?style=for-the-badge&labelColor=1f2937&color=0284c7)](https://felixhenry.de)
+[![Website](https://img.shields.io/badge/Website-felixhenry.de-111827?style=for-the-badge&labelColor=1f2937&color=0284c7)](https://felixhenry.de/projekte/windows-crm-raw-codec)
 [![Latest Release](https://img.shields.io/badge/Download-Latest%20Release-16a34a?style=for-the-badge)](https://github.com/felix-henry/windows-crm-raw-codec/releases/latest)
 [![Wiki](https://img.shields.io/badge/Docs-Wiki-6366f1?style=for-the-badge)](https://github.com/felix-henry/windows-crm-raw-codec/wiki)
 
-**Built for Canon Cinema EOS creators on Windows 10 / 11** · **[felixhenry.de](https://felixhenry.de)**
+**Built for Canon videographers on Windows 10 / 11** · **[felixhenry.de](https://felixhenry.de/projekte/windows-crm-raw-codec)**
 
 [![Build and Release Windows (x64 & ARM64)](https://github.com/felix-henry/windows-crm-raw-codec/actions/workflows/build-release.yml/badge.svg)](https://github.com/felix-henry/windows-crm-raw-codec/actions/workflows/build-release.yml)
 

@@ -21,7 +21,12 @@ namespace
 constexpr UINT kMsgProgress = WM_APP + 101;
 constexpr UINT kMsgWorkerDone = WM_APP + 102;
 constexpr float kBaseClientW = 620.0f;
-constexpr float kBaseClientH = 478.0f;
+constexpr float kBaseClientH = 540.0f;
+constexpr float kFooterTop = kBaseClientH - 66.0f;
+constexpr float kFooterBtnTop = kFooterTop + 16.0f;
+constexpr float kFooterBtnBottom = kFooterBtnTop + 34.0f;
+constexpr float kFooterNoteTop = kFooterTop + 22.0f;
+constexpr float kFooterNoteBottom = kFooterTop + 46.0f;
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -74,6 +79,7 @@ enum class HitId
     CardPerUser,
     CardAllUsers,
     CheckThumbLut,
+    CheckVideoLut,
     BtnPrimary,
     BtnSecondary,
     BtnSwitchToUninstall,
@@ -107,6 +113,7 @@ public:
     bool setupHasUserInstall = false;
     bool setupHasSystemInstall = false;
     bool applyThumbLut = false;
+    bool applyVideoLut = false;
     bool autoStart = false;
     bool finishRequiresElevation = false;
 
@@ -118,7 +125,7 @@ public:
     std::wstring archStr;
 
     std::function<bool(bool)> needsElevSetup;
-    std::function<void(bool, bool, const ProgressReporter&, bool&, std::wstring&, std::wstring&)> setupWorker;
+    std::function<void(bool, bool, bool, const ProgressReporter&, bool&, std::wstring&, std::wstring&)> setupWorker;
 
     std::function<bool(bool)> needsElevUninstall;
     std::function<void(bool, const ProgressReporter&, bool&, std::wstring&, std::wstring&)> uninstallWorker;
@@ -473,16 +480,16 @@ public:
         ID2D1SolidColorBrush* br = nullptr;
         if (SUCCEEDED(rt->CreateSolidColorBrush(Rgb(0x232323u), &br)))
         {
-            rt->FillRectangle(D2D1::RectF(0.0f, 412.0f, kBaseClientW, kBaseClientH), br);
+            rt->FillRectangle(D2D1::RectF(0.0f, kFooterTop, kBaseClientW, kBaseClientH), br);
             br->Release();
         }
         if (SUCCEEDED(rt->CreateSolidColorBrush(Rgb(0x323232u), &br)))
         {
-            rt->DrawLine(D2D1::Point2F(0.0f, 412.0f), D2D1::Point2F(kBaseClientW, 412.0f), br, 1.0f);
+            rt->DrawLine(D2D1::Point2F(0.0f, kFooterTop), D2D1::Point2F(kBaseClientW, kFooterTop), br, 1.0f);
             br->Release();
         }
         if (footerNote)
-            DrawTextBlock(footerNote, fmtSmall, D2D1::RectF(24.0f, 434.0f, 310.0f, 458.0f), 0x858585u);
+            DrawTextBlock(footerNote, fmtSmall, D2D1::RectF(24.0f, kFooterNoteTop, 310.0f, kFooterNoteBottom), 0x858585u);
     }
 
     void RenderHeader()
@@ -530,6 +537,24 @@ public:
         DrawTextBlock(path.c_str(), fmtSmall, D2D1::RectF(68.0f, yTop + 33.0f, 582.0f, yTop + 52.0f), 0x9A9A9Au);
     }
 
+    void DrawCheckboxRow(
+        HitId id,
+        float yTop,
+        bool checked,
+        const wchar_t* label,
+        const wchar_t* subLabel)
+    {
+        const D2D1_RECT_F chkRow{24.0f, yTop, 596.0f, yTop + 56.0f};
+        hitBoxes.push_back({id, chkRow});
+        const bool hov = (hoverId == id);
+        if (hov)
+            DrawRoundedCard(chkRow, 5.0f, 0x242424u, 0x242424u, 0.0f);
+
+        DrawCheckMark(38.0f, yTop + 14.0f, checked, hov);
+        DrawTextBlock(label, fmtBody, D2D1::RectF(58.0f, yTop + 4.0f, 588.0f, yTop + 25.0f), 0xEFEFEFu);
+        DrawTextBlock(subLabel, fmtSmall, D2D1::RectF(58.0f, yTop + 28.0f, 588.0f, yTop + 50.0f), 0x909090u);
+    }
+
     void RenderSetupOptionsPage()
     {
         DrawTextBlock(
@@ -556,38 +581,38 @@ public:
             adminDir,
             L(L"Administrator rights required", L"Erfordert Administratorrechte"));
 
-        // Clear horizontal separator separating required location choice from optional Explorer behavior
+        // Clear horizontal separator separating required location choice from optional Viewing-LUT toggles
         ID2D1SolidColorBrush* br = nullptr;
         if (SUCCEEDED(rt->CreateSolidColorBrush(Rgb(0x2E2E2Eu), &br)))
         {
-            rt->DrawLine(D2D1::Point2F(24.0f, 276.0f), D2D1::Point2F(596.0f, 276.0f), br, 1.0f);
+            rt->DrawLine(D2D1::Point2F(24.0f, 274.0f), D2D1::Point2F(596.0f, 274.0f), br, 1.0f);
             br->Release();
         }
 
         DrawTextBlock(
-            L(L"Explorer preview (optional)", L"Explorer-Vorschau (optional)"),
-            fmtHeading, D2D1::RectF(24.0f, 290.0f, 596.0f, 311.0f), 0xE6E6E6u);
+            L(L"Log/HDR Viewing-LUTs (optional)", L"Log/HDR Viewing-LUTs (optional)"),
+            fmtHeading, D2D1::RectF(24.0f, 288.0f, 596.0f, 309.0f), 0xE6E6E6u);
 
-        // Borderless native-style checkbox row directly on the window background
-        const D2D1_RECT_F chkRow{24.0f, 316.0f, 596.0f, 376.0f};
-        hitBoxes.push_back({HitId::CheckThumbLut, chkRow});
-        if (hoverId == HitId::CheckThumbLut)
-            DrawRoundedCard(chkRow, 5.0f, 0x242424u, 0x242424u, 0.0f);
+        DrawCheckboxRow(
+            HitId::CheckThumbLut,
+            314.0f,
+            applyThumbLut,
+            L(L"Apply automatic Viewing-LUT to Log/HDR Explorer thumbnails", L"Log/HDR in Explorer-Vorschaubildern per Viewing-LUT korrigieren"),
+            L(L"Leave unchecked to keep CLog2, CLog3, PQ and HLG previews authentic as shot.", L"Deaktiviert lassen, damit CLog2-, CLog3-, PQ- & HLG-Thumbnails originalgetreu bleiben."));
 
-        DrawCheckMark(38.0f, 332.0f, applyThumbLut, hoverId == HitId::CheckThumbLut);
-        DrawTextBlock(
-            L(L"Apply automatic Viewing-LUT to Log/HDR Explorer thumbnails", L"Log/HDR auch in Explorer-Vorschaubildern per Viewing-LUT korrigieren"),
-            fmtBody, D2D1::RectF(58.0f, 322.0f, 588.0f, 343.0f), 0xEFEFEFu);
-        DrawTextBlock(
-            L(L"Leave unchecked to keep CLog2, CLog3, PQ and HLG previews authentic as shot.", L"Deaktiviert lassen, damit CLog2-, CLog3-, PQ- & HLG-Clips originalgetreu bleiben."),
-            fmtSmall, D2D1::RectF(58.0f, 346.0f, 588.0f, 369.0f), 0x909090u);
+        DrawCheckboxRow(
+            HitId::CheckVideoLut,
+            380.0f,
+            applyVideoLut,
+            L(L"Apply automatic Viewing-LUT during video playback", L"Log/HDR bei der Video-Wiedergabe per Viewing-LUT korrigieren"),
+            L(L"Leave unchecked to play back CLog2, CLog3, PQ and HLG videos authentic as shot.", L"Deaktiviert lassen, um CLog2-, CLog3-, PQ- & HLG-Videos originalgetreu abzuspielen."));
 
-        DrawFooterBar(canSwitchToUninstall ? nullptr : L(L"Explorer .CRM thumbnails & CLI tools", L"Explorer .CRM-Thumbnails & CLI-Tools"));
+        DrawFooterBar(canSwitchToUninstall ? nullptr : L(L"Explorer .CRM thumbnails & video playback", L"Explorer .CRM-Thumbnails & Video-Wiedergabe"));
         if (canSwitchToUninstall)
         {
             DrawButton(
                 HitId::BtnSwitchToUninstall,
-                D2D1::RectF(24.0f, 428.0f, 152.0f, 462.0f),
+                D2D1::RectF(24.0f, kFooterBtnTop, 152.0f, kFooterBtnBottom),
                 L(L"Uninstall", L"Deinstallieren"),
                 false);
         }
@@ -598,10 +623,10 @@ public:
         const float primLeft = targetAlreadyInstalled ? 418.0f : 468.0f;
         const float secRight = primLeft - 12.0f;
         const float secLeft = secRight - 108.0f;
-        DrawButton(HitId::BtnSecondary, D2D1::RectF(secLeft, 428.0f, secRight, 462.0f), L(L"Cancel", L"Abbrechen"), false);
+        DrawButton(HitId::BtnSecondary, D2D1::RectF(secLeft, kFooterBtnTop, secRight, kFooterBtnBottom), L(L"Cancel", L"Abbrechen"), false);
         DrawButton(
             HitId::BtnPrimary,
-            D2D1::RectF(primLeft, 428.0f, 596.0f, 462.0f),
+            D2D1::RectF(primLeft, kFooterBtnTop, 596.0f, kFooterBtnBottom),
             targetAlreadyInstalled
                 ? L(L"Repair / Update", L"Reparieren / Update")
                 : L(L"Install", L"Installieren"),
@@ -653,11 +678,11 @@ public:
         DrawFooterBar(nullptr);
         DrawButton(
             HitId::BtnSecondary,
-            D2D1::RectF(338.0f, 428.0f, 456.0f, 462.0f),
+            D2D1::RectF(338.0f, kFooterBtnTop, 456.0f, kFooterBtnBottom),
             canBackToSetup ? L(L"Back", L"Zurück") : L(L"Cancel", L"Abbrechen"),
             false);
         const bool needUac = (needsElevUninstall && needsElevUninstall(allUsers));
-        DrawButton(HitId::BtnPrimary, D2D1::RectF(468.0f, 428.0f, 596.0f, 462.0f), L(L"Uninstall", L"Deinstallieren"), true, needUac);
+        DrawButton(HitId::BtnPrimary, D2D1::RectF(468.0f, kFooterBtnTop, 596.0f, kFooterBtnBottom), L(L"Uninstall", L"Deinstallieren"), true, needUac);
     }
 
     void RenderProgressPage()
@@ -692,19 +717,19 @@ public:
         DrawTextBlock(workerSuccess ? L"OK" : L"!", fmtBadge, iconRc, workerSuccess ? 0x7EE787u : 0xFCA5A5u);
 
         DrawTextBlock(resultTitle.c_str(), fmtTitle, D2D1::RectF(68.0f, 116.0f, 596.0f, 146.0f), 0xF3F3F3u);
-        DrawRoundedCard(D2D1::RectF(24.0f, 162.0f, 596.0f, 386.0f), 5.0f, 0x242424u, 0x343434u, 1.0f);
-        DrawTextBlock(resultBody.c_str(), fmtBody, D2D1::RectF(40.0f, 176.0f, 580.0f, 374.0f), 0xCFCFCFu);
+        DrawRoundedCard(D2D1::RectF(24.0f, 162.0f, 596.0f, kFooterTop - 24.0f), 5.0f, 0x242424u, 0x343434u, 1.0f);
+        DrawTextBlock(resultBody.c_str(), fmtBody, D2D1::RectF(40.0f, 176.0f, 580.0f, kFooterTop - 36.0f), 0xCFCFCFu);
 
         DrawFooterBar(nullptr);
         if (!isUninstall && workerSuccess)
         {
             DrawButton(
                 HitId::BtnOpenCleanMgr,
-                D2D1::RectF(24.0f, 428.0f, 236.0f, 462.0f),
+                D2D1::RectF(24.0f, kFooterBtnTop, 236.0f, kFooterBtnBottom),
                 L(L"Open Disk Cleanup", L"Thumbnails-Cache leeren"),
                 false);
         }
-        DrawButton(HitId::BtnPrimary, D2D1::RectF(468.0f, 428.0f, 596.0f, 462.0f), L(L"Finish", L"Fertigstellen"), true);
+        DrawButton(HitId::BtnPrimary, D2D1::RectF(468.0f, kFooterBtnTop, 596.0f, kFooterBtnBottom), L(L"Finish", L"Fertigstellen"), true);
     }
 
     void RenderToDc(HDC targetDc)
@@ -814,11 +839,12 @@ public:
         else
         {
             const bool targetAll = allUsers;
-            const bool targetLut = applyThumbLut;
-            workerThread = std::thread([this, targetAll, targetLut, reporter]() {
+            const bool targetThumbLut = applyThumbLut;
+            const bool targetVideoLut = applyVideoLut;
+            workerThread = std::thread([this, targetAll, targetThumbLut, targetVideoLut, reporter]() {
                 CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
                 auto* done = new WorkerDonePayload{};
-                setupWorker(targetAll, targetLut, reporter, done->success, done->title, done->body);
+                setupWorker(targetAll, targetThumbLut, targetVideoLut, reporter, done->success, done->title, done->body);
                 CoUninitialize();
                 PostMessageW(hwnd, kMsgWorkerDone, 0, reinterpret_cast<LPARAM>(done));
             });
@@ -845,6 +871,11 @@ public:
             if (!isUninstall && id == HitId::CheckThumbLut)
             {
                 applyThumbLut = !applyThumbLut;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            if (!isUninstall && id == HitId::CheckVideoLut)
+            {
+                applyVideoLut = !applyVideoLut;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             if (!isUninstall && id == HitId::BtnSwitchToUninstall)
@@ -1095,6 +1126,7 @@ int RunSetupWizardWindow(const SetupWizardParams& params, SetupUiResult& outChoi
     win->allUsers = params.initialAllUsers;
     win->savedSetupAllUsers = params.initialAllUsers;
     win->applyThumbLut = params.initialThumbLut;
+    win->applyVideoLut = params.initialVideoLut;
     win->autoStart = params.autoStart;
     win->setupHasUserInstall = params.hasUserInstall;
     win->setupHasSystemInstall = params.hasSystemInstall;
@@ -1118,6 +1150,7 @@ int RunSetupWizardWindow(const SetupWizardParams& params, SetupUiResult& outChoi
     outChoice.accepted = win->finishRequiresElevation;
     outChoice.allUsers = win->allUsers;
     outChoice.applyThumbLut = win->applyThumbLut;
+    outChoice.applyVideoLut = win->applyVideoLut;
     outChoice.forUninstall = win->isUninstall;
     return win->exitCode;
 }

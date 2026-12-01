@@ -66,9 +66,96 @@ if ((Test-Path $mediaSourceDll) -and (Test-Path $testMfExe)) {
             & $probeExe $localCrm.FullName --bench --bench-frames 6 --proxy full --fmt nv12 --gpu --low-stack
             if ($LASTEXITCODE -ne 0) { throw "crm_probe.exe --bench --gpu failed on $($localCrm.Name) with exit code $LASTEXITCODE" }
             Write-Host "   CRMVideoDecoder.dll CPU + GPU(D3D11) MFT pipeline (NV12/P010/RGB32 + seek) & --bench OK ($($localCrm.Name))." -ForegroundColor Green
+
+            $tmpCube = Join-Path $env:TEMP "CRMWarmTest_$([Guid]::NewGuid().ToString('N')).cube"
+            $tmpOffPng = Join-Path $env:TEMP "CRMColorOff_$([Guid]::NewGuid().ToString('N')).png"
+            $tmpRecPng = Join-Path $env:TEMP "CRMColorRec_$([Guid]::NewGuid().ToString('N')).png"
+            $tmpCubePng = Join-Path $env:TEMP "CRMColorCube_$([Guid]::NewGuid().ToString('N')).png"
+            try {
+                $sb = [System.Text.StringBuilder]::new()
+                [void]$sb.AppendLine('TITLE "WarmChannelBoost"')
+                [void]$sb.AppendLine('LUT_3D_SIZE 4')
+                [void]$sb.AppendLine('DOMAIN_MIN 0.0 0.0 0.0')
+                [void]$sb.AppendLine('DOMAIN_MAX 1.0 1.0 1.0')
+                for ($b = 0; $b -lt 4; $b++) {
+                    for ($g = 0; $g -lt 4; $g++) {
+                        for ($r = 0; $r -lt 4; $r++) {
+                            $rr = [Math]::Min(1.0, ($r / 3.0) * 1.15 + 0.10)
+                            $gg = ($g / 3.0) * 0.90
+                            $bb = ($b / 3.0) * 0.75
+                            [void]$sb.AppendLine(("{0:F4} {1:F4} {2:F4}" -f $rr, $gg, $bb).Replace(',', '.'))
+                        }
+                    }
+                }
+                [System.IO.File]::WriteAllText($tmpCube, $sb.ToString(), [System.Text.Encoding]::ASCII)
+
+                & $probeExe $localCrm.FullName --log-lut off --video-out $tmpOffPng --low-stack | Out-Null
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpOffPng)) { throw "crm_probe.exe --log-lut off failed" }
+                & $probeExe $localCrm.FullName --log-lut rec709 --video-out $tmpRecPng --low-stack | Out-Null
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpRecPng)) { throw "crm_probe.exe --log-lut rec709 failed" }
+                & $probeExe $localCrm.FullName --cube $tmpCube --gpu --video-out $tmpCubePng --low-stack | Out-Null
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmpCubePng)) { throw "crm_probe.exe --cube --gpu failed" }
+
+                Add-Type -AssemblyName System.Drawing
+                $bOff = [System.Drawing.Bitmap]::new($tmpOffPng)
+                $bCube = [System.Drawing.Bitmap]::new($tmpCubePng)
+                try {
+                    $c0 = $bOff.GetPixel($bOff.Width / 2, $bOff.Height / 2)
+                    $c1 = $bCube.GetPixel($bCube.Width / 2, $bCube.Height / 2)
+                    if (($c1.R - $c1.B) -le ($c0.R - $c0.B)) {
+                        throw "GPU .cube LUT failed to shift warm channel balance on $($localCrm.Name)"
+                    }
+                } finally {
+                    $bOff.Dispose()
+                    $bCube.Dispose()
+                }
+                Write-Host "   Color engine modes (--log-lut off/rec709 + GPU .cube 3D-LUT) OK ($($localCrm.Name))." -ForegroundColor Green
+            } finally {
+                Remove-Item -Path $tmpCube, $tmpOffPng, $tmpRecPng, $tmpCubePng -Force -ErrorAction SilentlyContinue
+            }
         }
     } finally {
         Remove-Item -Path $tmpWav -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$clog2Crm = $null
+foreach ($cand in (Get-AllLocalCrmSamples -RepoRoot $ctx.RepoRoot)) {
+    $probeTxt = (& $probeExe $cand.FullName --maxframes 1) -join "`n"
+    if ($probeTxt -match "Canon Log 2 \(CLog2\)") {
+        $clog2Crm = $cand
+        break
+    }
+}
+if ($clog2Crm) {
+    $pOff = Join-Path $env:TEMP "CRMLog2Off_$([Guid]::NewGuid().ToString('N')).png"
+    $pRec = Join-Path $env:TEMP "CRMLog2Rec_$([Guid]::NewGuid().ToString('N')).png"
+    try {
+        & $probeExe $clog2Crm.FullName --log-lut off --video-out $pOff --low-stack | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pOff)) { throw "CLog2 --log-lut off failed" }
+        & $probeExe $clog2Crm.FullName --log-lut rec709 --video-out $pRec --low-stack | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pRec)) { throw "CLog2 --log-lut rec709 failed" }
+        Add-Type -AssemblyName System.Drawing
+        $bOff = [System.Drawing.Bitmap]::new($pOff)
+        $bRec = [System.Drawing.Bitmap]::new($pRec)
+        try {
+            $sumOff = 0L; $sumRec = 0L
+            for ($y = 0; $y -lt $bOff.Height; $y += 16) {
+                for ($x = 0; $x -lt $bOff.Width; $x += 16) {
+                    $sumOff += $bOff.GetPixel($x, $y).G
+                    $sumRec += $bRec.GetPixel($x, $y).G
+                }
+            }
+            if ($sumOff -le $sumRec) {
+                throw "Expected CLog2 Authentic (flat/lifted midtones) mean G ($sumOff) > Rec709 Viewing-LUT ($sumRec)"
+            }
+            Write-Host "   CLog2 Authentic vs Viewing-LUT distinction check OK ($($clog2Crm.Name))." -ForegroundColor Green
+        } finally {
+            $bOff.Dispose()
+            $bRec.Dispose()
+        }
+    } finally {
+        Remove-Item -Path $pOff, $pRec -Force -ErrorAction SilentlyContinue
     }
 }
 

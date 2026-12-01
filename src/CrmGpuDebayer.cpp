@@ -34,14 +34,19 @@ struct alignas(16) DebayerConstantData
 
     float exposureBoost = 1.15f;
     float shoulderFactor = 0.14f;
-    float pad0[2]{};
+    uint32_t transferCurve = 0;
+    uint32_t applyCubeLut = 0;
+
+    float cubeDomainMin[4]{};
+    float cubeDomainScale[4]{};
 };
 
 struct alignas(16) PackConstantData
 {
     uint32_t packWidth = 0;
     uint32_t packHeight = 0;
-    uint32_t packPad[2]{};
+    uint32_t useBt2020 = 0;
+    uint32_t packPad = 0;
 };
 
 double ElapsedMs(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER freq)
@@ -146,6 +151,13 @@ struct CrmGpuDebayer::Impl
     ID3D11Texture2D* bayerTex = nullptr;
     ID3D11ShaderResourceView* bayerSrv = nullptr;
 
+    // Optional 3D .cube LUT texture + linear clamp sampler
+    uint64_t uploadedCubeHash = 0;
+    uint32_t uploadedCubeSize = 0;
+    ID3D11Texture3D* cubeTex = nullptr;
+    ID3D11ShaderResourceView* cubeSrv = nullptr;
+    ID3D11SamplerState* cubeSampler = nullptr;
+
     // Pass-1 work RGBA texture (B8G8R8A8_UNORM for RGB32/NV12, R10G10B10A2_UNORM for P010)
     uint32_t rgbaTexW = 0;
     uint32_t rgbaTexH = 0;
@@ -212,6 +224,12 @@ struct CrmGpuDebayer::Impl
         SafeRelease(bayerSrv);
         SafeRelease(bayerTex);
         bayerTexW = bayerTexH = 0;
+
+        SafeRelease(cubeSrv);
+        SafeRelease(cubeTex);
+        SafeRelease(cubeSampler);
+        uploadedCubeHash = 0;
+        uploadedCubeSize = 0;
 
         SafeRelease(rgbaSrv);
         SafeRelease(rgbaUav);
@@ -319,6 +337,12 @@ struct CrmGpuDebayer::Impl
         SafeRelease(bayerTex);
         bayerTexW = bayerTexH = 0;
 
+        SafeRelease(cubeSrv);
+        SafeRelease(cubeTex);
+        SafeRelease(cubeSampler);
+        uploadedCubeHash = 0;
+        uploadedCubeSize = 0;
+
         D3D11_TEXTURE2D_DESC td{};
         td.Width = rawW;
         td.Height = rawH;
@@ -346,6 +370,68 @@ struct CrmGpuDebayer::Impl
         }
         bayerTexW = rawW;
         bayerTexH = rawH;
+        return S_OK;
+    }
+
+    HRESULT EnsureCubeLutResource(ID3D11Device* dev, const CrmCubeLut& lut)
+    {
+        if (!lut.IsValid())
+            return E_INVALIDARG;
+
+        if (!cubeSampler)
+        {
+            D3D11_SAMPLER_DESC sd{};
+            sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.MaxAnisotropy = 1;
+            sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+            sd.MaxLOD = D3D11_FLOAT32_MAX;
+            const HRESULT shr = dev->CreateSamplerState(&sd, &cubeSampler);
+            if (FAILED(shr))
+                return shr;
+        }
+
+        if (cubeTex && cubeSrv && uploadedCubeHash == lut.contentHash && uploadedCubeSize == lut.size)
+            return S_OK;
+
+        SafeRelease(cubeSrv);
+        SafeRelease(cubeTex);
+        uploadedCubeHash = 0;
+        uploadedCubeSize = 0;
+
+        D3D11_TEXTURE3D_DESC td{};
+        td.Width = lut.size;
+        td.Height = lut.size;
+        td.Depth = lut.size;
+        td.MipLevels = 1;
+        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        td.Usage = D3D11_USAGE_IMMUTABLE;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+        D3D11_SUBRESOURCE_DATA initData{};
+        initData.pSysMem = lut.rgbaData.data();
+        initData.SysMemPitch = lut.size * 16u;
+        initData.SysMemSlicePitch = lut.size * lut.size * 16u;
+
+        HRESULT hr = dev->CreateTexture3D(&td, &initData, &cubeTex);
+        if (FAILED(hr))
+            return hr;
+
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+        srvd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
+        srvd.Texture3D.MipLevels = 1;
+        hr = dev->CreateShaderResourceView(cubeTex, &srvd, &cubeSrv);
+        if (FAILED(hr))
+        {
+            SafeRelease(cubeTex);
+            return hr;
+        }
+
+        uploadedCubeHash = lut.contentHash;
+        uploadedCubeSize = lut.size;
         return S_OK;
     }
 
@@ -605,6 +691,14 @@ struct CrmGpuDebayer::Impl
                 return hr;
         }
 
+        const bool useCube = (cm.applyCubeLut && cm.customCubeLut && cm.customCubeLut->IsValid());
+        if (useCube)
+        {
+            hr = EnsureCubeLutResource(dev, *cm.customCubeLut);
+            if (FAILED(hr))
+                return hr;
+        }
+
         // Upload 16-bit Bayer buffer via WRITE_DISCARD DMA
         D3D11_MAPPED_SUBRESOURCE mapped{};
         hr = ctx->Map(bayerTex, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
@@ -652,20 +746,39 @@ struct CrmGpuDebayer::Impl
             dc.matRow1[c] = cm.matrix[1][c];
             dc.matRow2[c] = cm.matrix[2][c];
         }
-        dc.exposureBoost = cm.isLogOrHdr ? 1.35f : 1.15f;
-        dc.shoulderFactor = 0.14f;
+        dc.exposureBoost = cm.exposureBoost;
+        dc.shoulderFactor = cm.shoulderFactor;
+        dc.transferCurve = cm.transferCurve;
+        dc.applyCubeLut = useCube ? 1u : 0u;
+        if (useCube)
+        {
+            const float n = static_cast<float>(cm.customCubeLut->size);
+            for (int ch = 0; ch < 3; ++ch)
+            {
+                const float span = (std::max)(1e-6f, cm.customCubeLut->domainMax[ch] - cm.customCubeLut->domainMin[ch]);
+                dc.cubeDomainMin[ch] = cm.customCubeLut->domainMin[ch];
+                dc.cubeDomainScale[ch] = 1.0f / span;
+            }
+            dc.cubeDomainMin[3] = 0.5f / n;
+            dc.cubeDomainScale[3] = (n - 1.0f) / n;
+        }
 
         ctx->UpdateSubresource(cbDebayer, 0, nullptr, &dc, 0, 0);
+        ID3D11ShaderResourceView* srvs[2]{bayerSrv, useCube ? cubeSrv : nullptr};
         ID3D11ShaderResourceView* nullSrvs[2]{};
         ID3D11UnorderedAccessView* nullUavs[2]{};
+        ID3D11SamplerState* samplers[1]{useCube ? cubeSampler : nullptr};
+        ID3D11SamplerState* nullSamplers[1]{};
 
         ctx->CSSetShader(csDebayer, nullptr, 0);
         ctx->CSSetConstantBuffers(0, 1, &cbDebayer);
-        ctx->CSSetShaderResources(0, 1, &bayerSrv);
+        ctx->CSSetShaderResources(0, 2, srvs);
+        ctx->CSSetSamplers(0, 1, samplers);
         ctx->CSSetUnorderedAccessViews(0, 1, &rgbaUav, nullptr);
         ctx->Dispatch((outW + 15u) / 16u, (outH + 15u) / 16u, 1u);
         ctx->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
-        ctx->CSSetShaderResources(0, 1, nullSrvs);
+        ctx->CSSetShaderResources(0, 2, nullSrvs);
+        ctx->CSSetSamplers(0, 1, nullSamplers);
 
         if (outputFormat == CrmOutputPixelFormat::RGB32)
         {
@@ -679,6 +792,7 @@ struct CrmGpuDebayer::Impl
             PackConstantData pc{};
             pc.packWidth = outW;
             pc.packHeight = outH;
+            pc.useBt2020 = cm.useBt2020Yuv ? 1u : 0u;
             ctx->UpdateSubresource(cbPack, 0, nullptr, &pc, 0, 0);
 
             ID3D11ComputeShader* packCs =
